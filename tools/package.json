@@ -4,8 +4,15 @@
   "type": "module",
   "description": "Build and test toolchain for the 3D director plugin. Never shipped at runtime.",
   "scripts": {
-    "install-deps": "pnpm add -D three esbuild react react-dom playwright-core",
     "build": "node build.mjs",
     "test": "node test-all.mjs"
+  },
+  "dependencies": {
+    "esbuild": "^0.25.0",
+    "mp4-muxer": "^5.2.2",
+    "playwright-core": "^1.50.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "three": "^0.170.0"
   }
 }

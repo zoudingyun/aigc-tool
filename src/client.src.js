@@ -4,6 +4,8 @@ import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { buildZip } from './zip.js';
 import { sampleTrack, buildPath, pointOnPath, nearestArcFraction, timeAtArcFraction, upsertKeyframe } from './anim.js';
 import { Timeline, trackKey } from './timeline.js';
+import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
+import { encodable, pickEncoder, encodeMp4 } from './encode.js';
 
 const ID = '@local/dsh-3d-director';
 const SAVE_ROUTE = '/api/3d-director/save';
@@ -2549,12 +2551,17 @@ function Director() {
   }
 
   /*
-   * Render an animated sequence to a video file.
+   * Render the timeline to a video file.
    *
-   * The browser can encode video itself, so this needs no host support and no ffmpeg: frames
-   * are drawn one at a time onto a canvas, captured with captureStream(), and muxed by
-   * MediaRecorder. Frames are paced by hand rather than by the wall clock, so a slow machine
-   * produces the same video — just takes longer.
+   * Two routes, chosen by what the runtime can actually do:
+   *
+   * - WebCodecs available (the Electron runtime DSH ships): every frame is rendered and encoded
+   *   individually with an explicit timestamp, then muxed into MP4. Frame-exact, deterministic,
+   *   and it takes as long as rendering takes rather than as long as the clip plays.
+   * - Otherwise (a plain browser tab): fall back to a MediaRecorder preview. Clock-sampled, so
+   *   it can drop or repeat frames, which is why the UI labels it as a preview.
+   *
+   * `encodable()` is the switch, so what the button promises matches what this runtime delivers.
    */
   async function exportVideo() {
     const renderer = rendererRef.current;
@@ -2567,10 +2574,6 @@ function Director() {
       setStatus({ text: '三维视图尚未就绪，请稍后重试。', bad: true });
       return;
     }
-    if (typeof window.MediaRecorder !== 'function') {
-      setStatus({ text: '当前浏览器不支持视频录制（MediaRecorder）。', bad: true });
-      return;
-    }
 
     const fps = Math.max(1, Math.min(60, Math.round(scene.fps || 30)));
     const duration = Math.max(0.5, scene.duration || 5);
@@ -2579,11 +2582,30 @@ function Director() {
     const width = round8(longEdge);
     const height = round8(width / (activeCamera.aspect || 1.7778));
 
+    /*
+     * Prefer the frame-exact encoder. Only fall through to the recorder when this runtime has
+     * no WebCodecs — a browser tab, where recording is the best available option.
+     */
+    if (encodable()) {
+      const chosen = await pickEncoder({ width, height, fps, bitrate: 8_000_000 });
+      if (chosen) {
+        await exportEncodedVideo({ sc, renderer, width, height, fps, duration, totalFrames, chosen });
+        return;
+      }
+    }
+
+    if (typeof window.MediaRecorder !== 'function') {
+      setStatus({ text: '当前运行环境既没有 WebCodecs 编码器，也不支持 MediaRecorder，无法导出视频。', bad: true });
+      return;
+    }
+
     const mime = pickVideoMime();
     if (!mime) {
       setStatus({ text: '当前浏览器没有可用的视频编码器。', bad: true });
       return;
     }
+
+    setStatus({ text: '当前环境无 WebCodecs，改用实时采集预览（画质与时长不精确）…', bad: false });
 
     setBusy('video');
     exportingRef.current = true;
@@ -2822,6 +2844,91 @@ function Director() {
     }
   }
 
+  /*
+   * The frame-exact encoder path.
+   *
+   * Every frame is rendered at a time derived from its index, encoded with that exact timestamp,
+   * and muxed. Nothing is sampled by a clock, so the file is deterministic and its duration is
+   * the timeline duration by construction.
+   */
+  async function exportEncodedVideo({ sc, renderer, width, height, fps, duration, totalFrames, chosen }) {
+    setBusy('video');
+    exportingRef.current = true;
+    const savedBackground = sc.background;
+    const helpers = helpersRef.current;
+    let tmp = null;
+
+    try {
+      tmp = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
+      tmp.setPixelRatio(1);
+      tmp.setSize(width, height, false);
+
+      // One reusable surface: every encoded frame is drawn here, then handed to the encoder.
+      const surface = document.createElement('canvas');
+      surface.width = width;
+      surface.height = height;
+      const ctx = surface.getContext('2d');
+
+      const frames = {
+        *[Symbol.iterator]() {
+          for (let i = 0; i < totalFrames; i += 1) {
+            const t = (i / (totalFrames - 1)) * duration;
+            applyAnimationAt(sc, scene, t);
+            const def = sampledCamera(scene, activeCamera, t);
+            const cam = cameraObject({ ...def, aspect: width / height });
+
+            const shot = grab(tmp, sc, cam, width, height, helpers);
+            ctx.drawImage(shot, 0, 0);
+            yield { canvas: surface, time: t };
+          }
+        },
+      };
+
+      const buffer = await encodeMp4({
+        muxerCtor: Muxer,
+        targetCtor: ArrayBufferTarget,
+        config: { ...chosen.config, avc: chosen.avc },
+        fps,
+        frames,
+        bitrate: 8_000_000,
+        onProgress: (done) => {
+          if (done % 5 === 0) setStatus({ text: `正在编码视频… ${done}/${totalFrames} 帧`, bad: false });
+        },
+      });
+
+      const blob = new Blob([buffer], { type: 'video/mp4' });
+      const meta = {
+        camera: activeCamera.name,
+        resolution: { width, height },
+        fps,
+        frames: totalFrames,
+        duration,
+        codec: chosen.config.codec,
+        codecLabel: chosen.label,
+        exact: true,
+        units: scene.units,
+        generatedAt: new Date().toISOString(),
+      };
+      const saved = await saveFiles(`${slug(activeCamera.name)}-move-${stamp()}`, [
+        { name: 'clip.mp4', dataUrl: await blobToDataUrl(blob) },
+        { name: 'render.json', text: JSON.stringify(meta, null, 2) },
+        { name: 'scene.json', text: JSON.stringify(scene, null, 2) },
+      ]);
+      setLastDir(saved.via === 'host' ? saved.dir : `${saved.zip}（浏览器下载）`);
+      setStatus({
+        text: describeSave(saved, `已编码 ${totalFrames} 帧 ${chosen.label}（${fps}fps，${width}×${height}）`),
+        bad: saved.via !== 'host',
+      });
+    } catch (error) {
+      setStatus({ text: `视频编码失败：${(error && error.message) || error}`, bad: true });
+    } finally {
+      sc.background = savedBackground;
+      if (tmp) tmp.dispose();
+      exportingRef.current = false;
+      setBusy('');
+    }
+  }
+
   async function saveScene() {
     setBusy('save');
     try {
@@ -3036,8 +3143,14 @@ function Director() {
         h('button', { onClick: exportStoryboard, disabled: !!busy }, '分镜'),
         h(
           'button',
-          { onClick: exportVideo, disabled: !!busy, title: '实时采集的预览视频，方便快速看运镜节奏' },
-          busy === 'video' ? '渲染中…' : '预览视频',
+          {
+            onClick: exportVideo,
+            disabled: !!busy,
+            title: encodable()
+              ? '逐帧精确编码 MP4（本环境支持 WebCodecs）'
+              : '本环境无 WebCodecs，将实时采集为预览视频',
+          },
+          busy === 'video' ? '渲染中…' : encodable() ? '导出视频' : '预览视频',
         ),
         h(
           'button',

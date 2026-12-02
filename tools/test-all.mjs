@@ -31,6 +31,7 @@ const suites = [
   ['video sequence render', 'video.test.mjs'],
   ['frame-exact PNG sequence', 'sequence.test.mjs'],
   ['video through the host route', 'video-host.test.mjs'],
+  ['frame-exact encoder in Electron', 'encode-electron.test.mjs'],
   ['motion path editing', 'path.test.mjs'],
   ['trajectory and storyboard', 'ui3.test.mjs'],
   ['toolbar layout', 'layout.test.mjs'],
