@@ -490,13 +490,22 @@ function pickVideoMime() {
  * what the editor shows at that time.
  */
 function applyAnimationAt(sc, scene, time) {
-  const meshes = new Map();
+  /*
+   * Objects are built as a Group carrying `userData.id`, with the actual meshes nested inside
+   * and stamped `userData.ownerId`. Keying the lookup on `isMesh && userData.id` matched
+   * nothing at all, so every rendered frame showed the same static pose and the video was a
+   * still image. Accept either marker.
+   */
+  const nodes = new Map();
   sc.traverse((node) => {
-    if (node.isMesh && node.userData && node.userData.id) meshes.set(node.userData.id, node);
+    const data = node.userData || {};
+    if (data.helper) return;
+    if (data.id) nodes.set(data.id, node);
+    else if (data.ownerId && !nodes.has(data.ownerId)) nodes.set(data.ownerId, node.parent || node);
   });
 
   for (const object of scene.objects) {
-    const mesh = meshes.get(object.id);
+    const mesh = nodes.get(object.id);
     if (!mesh) continue;
     const sampled = sampleObjectTracks(scene, 'object', object.id, time);
     const pose = Object.keys(sampled).length ? { ...object, ...sampled } : object;
@@ -509,6 +518,7 @@ function applyAnimationAt(sc, scene, time) {
     );
     const [sx, sy, sz] = objectScale(pose);
     mesh.scale.set(sx, sy, sz);
+    mesh.updateMatrixWorld(true);
 
     const opacity = typeof pose.opacity === 'number' ? pose.opacity : 1;
     mesh.traverse((child) => {
@@ -555,8 +565,15 @@ function nextFrame() {
  * about as long as the clip plays.
  */
 async function paceFrame(fps) {
+  /*
+   * Hold for one frame period, measured from the moment the frame was drawn. Waiting on the
+   * animation clock AND a full timer period double-counted, so a 5 s clip came out 6.2 s long:
+   * the encoded duration has to match the timeline or the move plays back too slow.
+   */
+  const until = performance.now() + 1000 / fps;
   await nextFrame();
-  await new Promise((resolve) => setTimeout(resolve, Math.ceil(1000 / fps)));
+  const remaining = until - performance.now();
+  if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, Math.ceil(remaining)));
 }
 
 function blobToDataUrl(blob) {
@@ -2635,8 +2652,6 @@ function Director() {
       }
 
       // Let the sampler pick up the final frame before closing the file.
-      // eslint-disable-next-line no-await-in-loop
-      await paceFrame(fps);
       // eslint-disable-next-line no-await-in-loop
       await paceFrame(fps);
 

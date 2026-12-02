@@ -235,35 +235,73 @@ await page.waitForTimeout(1600);
     });
     if (!seeked) return { ok: false, stage: 'seek', duration: el.duration };
 
-    const c = document.createElement('canvas');
-    c.width = 64;
-    c.height = 40;
-    const ctx = c.getContext('2d');
-    ctx.drawImage(el, 0, 0, 64, 40);
-    const d = ctx.getImageData(0, 0, 64, 40).data;
-    let sum = 0;
-    let min = 255;
-    let max = 0;
-    for (let i = 0; i < d.length; i += 4) {
-      sum += d[i];
-      if (d[i] < min) min = d[i];
-      if (d[i] > max) max = d[i];
+    const sampleAt = async (t) => {
+      await new Promise((resolve) => {
+        el.onseeked = resolve;
+        el.currentTime = t;
+        setTimeout(resolve, 2500);
+      });
+      const c = document.createElement('canvas');
+      c.width = 200;
+      c.height = 112;
+      const ctx = c.getContext('2d');
+      ctx.drawImage(el, 0, 0, c.width, c.height);
+      const d = ctx.getImageData(0, 0, c.width, c.height).data;
+      let sum = 0;
+      let min = 255;
+      let max = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        sum += d[i];
+        if (d[i] < min) min = d[i];
+        if (d[i] > max) max = d[i];
+      }
+      return { data: d, avg: Math.round(sum / (d.length / 4)), min, max };
+    };
+
+    const first = await sampleAt(0.02);
+    const last = await sampleAt(Math.max(0.05, (el.duration || 1) - 0.06));
+
+    // Pixels that visibly change between the first and last frame.
+    let changedPixels = 0;
+    for (let i = 0; i < first.data.length; i += 4) {
+      const delta =
+        Math.abs(first.data[i] - last.data[i]) +
+        Math.abs(first.data[i + 1] - last.data[i + 1]) +
+        Math.abs(first.data[i + 2] - last.data[i + 2]);
+      if (delta > 12) changedPixels += 1;
     }
+
     URL.revokeObjectURL(url);
     return {
       ok: true,
       duration: el.duration,
       width: el.videoWidth,
       height: el.videoHeight,
-      avg: Math.round(sum / (d.length / 4)),
-      min,
-      max,
+      avg: first.avg,
+      min: first.min,
+      max: first.max,
+      changedPixels,
+      totalPixels: first.data.length / 4,
     };
   }, video.dataUrl);
 
   check('the video decodes', decoded && decoded.ok === true, JSON.stringify(decoded));
   check('the decoded frames carry picture data', decoded && decoded.max - decoded.min > 12, JSON.stringify(decoded));
   check('the video has the requested resolution', decoded && decoded.width === 1024, JSON.stringify(decoded && decoded.width));
+
+  /*
+   * Frames must actually differ. A recorder pointed at a surface that never changes still
+   * produces a valid, non-empty file — the failure this caught was a rendered "video" that was
+   * one frozen frame repeated for its whole duration.
+   */
+  check('the sequence really animates', decoded && decoded.changedPixels > 50,
+    JSON.stringify(decoded && { changed: decoded.changedPixels, total: decoded.totalPixels }));
+
+  check(
+    'the clip lasts about as long as the timeline says',
+    decoded && Math.abs(decoded.duration - 1) < 0.6,
+    `${decoded && decoded.duration}s for a 1s timeline`,
+  );
 
   if (video) {
     await fsp.mkdir(outDir, { recursive: true });

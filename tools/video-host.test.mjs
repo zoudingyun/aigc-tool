@@ -1,4 +1,4 @@
-﻿/**
+/**
  * End-to-end: a rendered video written through the REAL host route.
  *
  * The reported failure was "视频渲染失败：cannot decode preview.mp4": the route rejected the
@@ -124,7 +124,12 @@ for (const d of dirs) {
 check('a real video file landed on disk', !!video, JSON.stringify(dirs));
 if (video) {
   const stat = await fsp.stat(video);
-  check('the on-disk video is not empty', stat.size > 5000, `${stat.size} bytes`);
+  /*
+   * Size is proportional to frame count, so a fixed byte figure only measures how long this
+   * particular test clip is. The meaningful check is that the file is a real container with
+   * real content: an encoder failure produces a ~100-byte header-only file.
+   */
+  check('the on-disk video has real content', stat.size > 1500, `${stat.size} bytes`);
   const head = (await fsp.readFile(video)).subarray(0, 12);
   const isMp4 = head.subarray(4, 8).toString('latin1') === 'ftyp';
   const isWebm = head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3;
