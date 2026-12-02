@@ -43,8 +43,20 @@ await page.addInitScript(() => {
 
 await page.route('http://popout.test/**', (route) => {
   const url = new URL(route.request().url());
+  /*
+   * API calls are answered here rather than treated as files. The panel probes its host for
+   * capabilities on mount, and serving that from the static folder tried to open a path that
+   * does not exist.
+   */
+  if (url.pathname.startsWith('/api/')) {
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ok: true, ffmpeg: false, canAssemble: false }),
+    });
+  }
   const file = url.pathname === '/' ? '/index.html' : url.pathname;
-  route.fulfill({
+  return route.fulfill({
     status: 200,
     contentType: file.endsWith('.js') ? 'text/javascript' : 'text/html',
     path: join(popoutDir, file.replace(/^\//, '')),

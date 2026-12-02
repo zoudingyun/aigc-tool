@@ -50,13 +50,15 @@ page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 await page.route('http://director.test/**', async (route) => {
   const url = new URL(route.request().url());
   if (url.pathname.startsWith('/api/3d-director/')) {
-    const handler = routes.get(url.pathname);
+    const method = route.request().method();
+    // Routes are registered under "path METHOD"; a GET has no body and must not be given one.
+    const handler =
+      routes.get(`${url.pathname} ${method}`) || routes.get(url.pathname) || routes.get(`${url.pathname} GET`);
     if (!handler) return route.fulfill({ status: 404, body: '{}' });
-    const req = new Request('http://127.0.0.1' + url.pathname, {
-      method: route.request().method(),
-      headers: { 'Content-Type': 'application/json' },
-      body: route.request().postData() || '',
-    });
+    const postData = route.request().postData();
+    const init = { method, headers: { 'Content-Type': 'application/json' } };
+    if (postData) init.body = postData;
+    const req = new Request('http://127.0.0.1' + url.pathname, init);
     const res = await handler.fetch(req);
     return route.fulfill({ status: res.status, contentType: 'application/json', body: await res.text() });
   }

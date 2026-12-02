@@ -90,6 +90,93 @@ async function writeShots(root, name, files) {
 }
 
 /**
+ * Locate an ffmpeg binary usable for assembling a PNG sequence into a video.
+ *
+ * This is the server-side route, and it is the one that works for a *web* deployment of DSH:
+ * the Host half runs in Node, so an encoder there is available to every browser that opens the
+ * panel. The browser-side WebCodecs path is a client capability and disappears the moment the
+ * page is served to a machine without it.
+ *
+ * Resolution order: an explicit override, then PATH, then the handful of locations these
+ * binaries are commonly dropped into. Returning undefined is normal — the panel then simply
+ * offers the sequence download instead of a video.
+ */
+function findFfmpeg() {
+  const candidates = [];
+  if (process.env.D3D_FFMPEG_PATH) candidates.push(process.env.D3D_FFMPEG_PATH);
+
+  const exe = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
+  for (const dir of (process.env.PATH || '').split(process.platform === 'win32' ? ';' : ':')) {
+    if (dir) candidates.push(join(dir, exe));
+  }
+  if (process.env.LOCALAPPDATA) candidates.push(join(process.env.LOCALAPPDATA, 'ffmpeg', 'bin', exe));
+  candidates.push(join('/usr', 'bin', 'ffmpeg'), join('/usr', 'local', 'bin', 'ffmpeg'), join('/opt', 'homebrew', 'bin', 'ffmpeg'));
+
+  for (const candidate of candidates) {
+    if (candidate && existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+/**
+ * Assemble numbered PNGs into an MP4.
+ *
+ * Deliberately shelling out to ffmpeg rather than bundling an encoder: ffmpeg is the tool every
+ * pipeline already has, it is kept up to date by the system, and its H.264 support is
+ * hardware-accelerated on most machines. Shipping a WASM encoder instead would be slower and
+ * would only produce the same file.
+ */
+async function assembleVideo({ ffmpeg, dir, pattern, fps, output, hasLibx264 }) {
+  /*
+   * libx264 is the portable choice but not universally compiled in; the MediaFoundation
+   * encoder covers Windows where it is absent. Picking by availability avoids failing on a
+   * perfectly capable binary just because it was built differently.
+   */
+  const encoder = hasLibx264 ? 'libx264' : 'h264_mf';
+  const args = [
+    '-hide_banner',
+    '-loglevel', 'error',
+    '-framerate', String(fps),
+    '-i', join(dir, pattern),
+    '-c:v', encoder,
+    '-pix_fmt', 'yuv420p',
+    '-y',
+    join(dir, output),
+  ];
+
+  await new Promise((resolve, reject) => {
+    const child = spawn(ffmpeg, args, { cwd: dir, windowsHide: true });
+    let stderr = '';
+    child.stderr?.setEncoding('utf8');
+    child.stderr?.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('error', reject);
+    child.on('exit', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`ffmpeg 退出码 ${code}：${stderr.trim().slice(0, 300) || '无输出'}`));
+    });
+  });
+
+  return join(dir, output);
+}
+
+/** Probe once whether this ffmpeg was built with libx264. */
+async function ffmpegHasLibx264(ffmpeg) {
+  return new Promise((resolve) => {
+    const child = spawn(ffmpeg, ['-hide_banner', '-encoders'], { windowsHide: true });
+    let out = '';
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk) => {
+      out += chunk;
+    });
+    // A missing encoder list is not fatal: the caller falls back to the platform encoder.
+    child.on('error', () => resolve(false));
+    child.on('exit', () => resolve(/\blibx264\b/.test(out)));
+  });
+}
+
+/**
  * Locate an Electron executable that can open a real OS window.
  *
  * DSH exposes no "open a window" API, so — exactly like `dsh-pet` does — this plugin launches
@@ -150,6 +237,117 @@ export async function apply(ctx) {
     const dir = wd && typeof wd.defaultDirectory === 'string' ? wd.defaultDirectory : '';
     return dir ? resolvePath(dir) : undefined;
   };
+
+  /*
+   * Server-side video assembly.
+   *
+   * For a web deployment this is the route that matters: the Host runs in Node on the server, so
+   * one encoder there serves every browser that opens the panel. The client posts numbered PNG
+   * frames and gets an MP4 back, written beside the stills.
+   *
+   * Capability is reported separately so the panel can label its buttons honestly instead of
+   * offering an export this server cannot perform.
+   */
+  ctx.effect(() =>
+    ctx.connection.fetch.register({
+      path: '/api/3d-director/capabilities',
+      methods: ['GET'],
+      async fetch() {
+        const ffmpeg = findFfmpeg();
+        return json({
+          ok: true,
+          ffmpeg: !!ffmpeg,
+          // The path is the server's own; it tells the user which binary was found.
+          ffmpegPath: ffmpeg || null,
+          canAssemble: !!ffmpeg,
+        });
+      },
+    }),
+  );
+
+  ctx.effect(() =>
+    ctx.connection.fetch.register({
+      path: '/api/3d-director/assemble',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      async fetch(request) {
+        let workDir = null;
+        try {
+          const ffmpeg = findFfmpeg();
+          if (!ffmpeg) {
+            return json(
+              {
+                error:
+                  '服务端未找到 ffmpeg，无法合成视频。安装 ffmpeg 后用环境变量 D3D_FFMPEG_PATH 指向它，或直接下载 PNG 序列自行合成。',
+              },
+              503,
+            );
+          }
+
+          const root = resolveRoot();
+          if (!root) return json({ error: '当前 profile 未挂载工作目录服务，无法定位导出位置。' }, 503);
+
+          const body = await readBody(request, MAX_TOTAL_BYTES);
+          const frames = Array.isArray(body && body.frames) ? body.frames : [];
+          if (frames.length < 2) return json({ error: '至少需要 2 帧才能合成视频。' }, 400);
+
+          const fps = Math.max(1, Math.min(60, Math.round(Number(body.fps) || 30)));
+          const name = body.name;
+
+          const base = join(root, SHOTS_DIR);
+          const dir = resolvePath(join(base, safeSegment(name, 'shot')));
+          if (dir !== base && !dir.startsWith(base + sep)) throw new Error('目标目录越界。');
+          await fsp.mkdir(dir, { recursive: true });
+
+          /*
+           * Frames are written into a scratch subdirectory and removed afterwards: the caller
+           * only wants the video, and leaving hundreds of PNGs next to it would be surprising.
+           */
+          workDir = join(dir, '.frames');
+          await fsp.mkdir(workDir, { recursive: true });
+
+          let total = 0;
+          for (let i = 0; i < frames.length; i += 1) {
+            const decoded = decodeDataUrl(frames[i]);
+            total += decoded.bytes.length;
+            if (total > MAX_TOTAL_BYTES) throw new Error('帧总大小超出上限。');
+            // ffmpeg's sequence reader requires a consistent, zero-padded pattern.
+            await fsp.writeFile(join(workDir, `frame.${String(i).padStart(4, '0')}.png`), decoded.bytes);
+          }
+
+          const hasLibx264 = await ffmpegHasLibx264(ffmpeg);
+          await assembleVideo({
+            ffmpeg,
+            dir: workDir,
+            pattern: 'frame.%04d.png',
+            fps,
+            output: 'clip.mp4',
+            hasLibx264,
+          });
+
+          const produced = join(workDir, 'clip.mp4');
+          const stat = await fsp.stat(produced);
+          if (!stat.size) throw new Error('合成结果为空。');
+          await fsp.rename(produced, join(dir, 'clip.mp4'));
+          await fsp.rm(workDir, { recursive: true, force: true });
+          workDir = null;
+
+          return json({
+            ok: true,
+            dir: join(SHOTS_DIR, safeSegment(name, 'shot')),
+            file: 'clip.mp4',
+            bytes: stat.size,
+            fps,
+            frames: frames.length,
+            encoder: hasLibx264 ? 'libx264' : 'h264_mf',
+          });
+        } catch (error) {
+          if (workDir) await fsp.rm(workDir, { recursive: true, force: true }).catch(() => {});
+          return json({ error: String((error && error.message) || error) }, error.status || 400);
+        }
+      },
+    }),
+  );
 
   ctx.effect(() =>
     ctx.connection.fetch.register({

@@ -48,14 +48,15 @@ page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 await page.route('http://director.test/**', async (route) => {
   const url = new URL(route.request().url());
   if (url.pathname.startsWith('/api/3d-director/')) {
-    const handler = routes.get(url.pathname);
+    const method = route.request().method();
+    // Routes register as "path METHOD"; a GET carries no body and must not be given one.
+    const handler =
+      routes.get(`${url.pathname} ${method}`) || routes.get(url.pathname) || routes.get(`${url.pathname} GET`);
     if (!handler) return route.fulfill({ status: 404, body: '{}' });
-    const body = route.request().postData() || '';
-    const req = new Request('http://127.0.0.1' + url.pathname, {
-      method: route.request().method(),
-      headers: { 'Content-Type': 'application/json' },
-      body,
-    });
+    const postData = route.request().postData();
+    const init = { method, headers: { 'Content-Type': 'application/json' } };
+    if (postData) init.body = postData;
+    const req = new Request('http://127.0.0.1' + url.pathname, init);
     const res = await handler.fetch(req);
     const text = await res.text();
     return route.fulfill({ status: res.status, contentType: 'application/json', body: text });
@@ -103,14 +104,21 @@ await page.waitForTimeout(1600);
 await page.getByRole('button', { name: '机位', exact: true }).click();
 await page.waitForTimeout(400);
 
-await page.getByRole('button', { name: /预览视频/ }).click();
+/*
+ * The label follows the route the panel selected from real capability probes, so match either
+ * form rather than pinning one: this host has no ffmpeg route wired in the test, so the panel
+ * falls back to whichever encoder the page has.
+ */
+await page.getByRole('button', { name: /导出视频|预览视频/ }).click();
 await page.waitForFunction(() => {
   const t = (document.querySelector('#panel-host .statusbar, #panel-host .status') || {}).textContent || '';
-  return /已渲染|失败/.test(t);
+  // All three routes end with their own wording: server assembly, in-page encoding, or preview.
+  return /已渲染|已编码|已在服务端合成|失败/.test(t);
 }, null, { timeout: 90000 });
 
 const status = await page.evaluate(() => (document.querySelector('#panel-host .statusbar, #panel-host .status') || {}).textContent || '');
-check('the render reports success, not a decode failure', /已渲染/.test(status) && !/cannot decode/.test(status), status.slice(0, 120));
+check('the render reports success, not a decode failure',
+  /已渲染|已编码|已在服务端合成/.test(status) && !/cannot decode/.test(status), status.slice(0, 120));
 
 // The files must exist on disk, written by the real route.
 const dirs = await fsp.readdir(join(workspace, '.dsh-3d-shots')).catch(() => []);
@@ -118,7 +126,8 @@ check('the host wrote an output directory', dirs.length > 0, JSON.stringify(dirs
 let video = null;
 for (const d of dirs) {
   const files = await fsp.readdir(join(workspace, '.dsh-3d-shots', d)).catch(() => []);
-  const hit = files.find((f) => /^preview\.(mp4|webm)$/.test(f));
+  // Each route names its output: preview.mp4 from the recorder, clip.mp4 from the encoder.
+  const hit = files.find((f) => /^(preview|clip)\.(mp4|webm)$/.test(f));
   if (hit) { video = join(workspace, '.dsh-3d-shots', d, hit); break; }
 }
 check('a real video file landed on disk', !!video, JSON.stringify(dirs));

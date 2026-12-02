@@ -10,6 +10,8 @@ import { encodable, pickEncoder, encodeMp4 } from './encode.js';
 const ID = '@local/dsh-3d-director';
 const SAVE_ROUTE = '/api/3d-director/save';
 const POPOUT_ROUTE = '/api/3d-director/popout';
+const CAPABILITIES_ROUTE = '/api/3d-director/capabilities';
+const ASSEMBLE_ROUTE = '/api/3d-director/assemble';
 
 /* `react` comes from the DSH browser module table and is assigned inside the factory. */
 let React;
@@ -2551,17 +2553,52 @@ function Director() {
   }
 
   /*
+   * Server-side assembly, asked once at mount.
+   *
+   * This is what makes the panel work for a *web* deployment: the Host runs in Node on the
+   * server, so one ffmpeg there serves every browser. The browser's own WebCodecs capability is
+   * irrelevant in that setup — but on a desktop install with no ffmpeg it is the only option.
+   * Asking the server first means the choice reflects what is actually available.
+   */
+  const [serverEncode, setServerEncode] = React.useState(null);
+  React.useEffect(() => {
+    let alive = true;
+    fetch(CAPABILITIES_ROUTE, { credentials: 'same-origin' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload) => {
+        if (!alive || !payload) return;
+        setServerEncode({ canAssemble: !!payload.canAssemble, ffmpegPath: payload.ffmpegPath || null });
+      })
+      .catch(() => {
+        // A missing route just means an older Host; fall back to client capabilities.
+        if (alive) setServerEncode({ canAssemble: false, ffmpegPath: null });
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /* Which export route the toolbar should offer, in preference order. */
+  const videoRoute = serverEncode && serverEncode.canAssemble
+    ? 'server'
+    : encodable()
+      ? 'webcodecs'
+      : typeof window.MediaRecorder === 'function'
+        ? 'preview'
+        : 'none';
+
+  /*
    * Render the timeline to a video file.
    *
-   * Two routes, chosen by what the runtime can actually do:
+   * Three routes, chosen by what can actually produce an exact file:
    *
-   * - WebCodecs available (the Electron runtime DSH ships): every frame is rendered and encoded
-   *   individually with an explicit timestamp, then muxed into MP4. Frame-exact, deterministic,
-   *   and it takes as long as rendering takes rather than as long as the clip plays.
-   * - Otherwise (a plain browser tab): fall back to a MediaRecorder preview. Clock-sampled, so
-   *   it can drop or repeat frames, which is why the UI labels it as a preview.
+   * - server: the Host runs ffmpeg. Works for a web deployment and for any browser, because the
+   *   work happens where Node is. Frames are rendered here, posted as PNGs, assembled there.
+   * - webcodecs: the Electron runtime has an encoder in the page. Frame-exact, no round trip.
+   * - preview: a plain browser tab with neither. Clock-sampled, so labelled as a preview.
    *
-   * `encodable()` is the switch, so what the button promises matches what this runtime delivers.
+   * `videoRoute` is computed from real capability probes, so the button never promises more
+   * than the current environment can deliver.
    */
   async function exportVideo() {
     const renderer = rendererRef.current;
@@ -2581,6 +2618,15 @@ function Director() {
     const longEdge = Number(resolution) || 1024;
     const width = round8(longEdge);
     const height = round8(width / (activeCamera.aspect || 1.7778));
+
+    /*
+     * Prefer the server: it needs no particular browser and covers a web deployment. When it
+     * cannot assemble (no ffmpeg), fall back to a capability the page itself has.
+     */
+    if (videoRoute === 'server') {
+      await exportServerVideo({ sc, renderer, width, height, fps, duration, totalFrames });
+      return;
+    }
 
     /*
      * Prefer the frame-exact encoder. Only fall through to the recorder when this runtime has
@@ -2929,6 +2975,71 @@ function Director() {
     }
   }
 
+  /*
+   * Server-assembled video.
+   *
+   * Frames are rendered here — WebGL only exists in the page — and posted as PNGs; ffmpeg runs
+   * on the Host and returns the finished MP4. This is the route that works for a web deployment,
+   * where the browser may have no encoder at all.
+   */
+  async function exportServerVideo({ sc, renderer, width, height, fps, duration, totalFrames }) {
+    setBusy('video');
+    exportingRef.current = true;
+    const savedBackground = sc.background;
+    const helpers = helpersRef.current;
+    let tmp = null;
+
+    try {
+      tmp = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
+      tmp.setPixelRatio(1);
+      tmp.setSize(width, height, false);
+
+      const frames = [];
+      for (let i = 0; i < totalFrames; i += 1) {
+        const t = (i / (totalFrames - 1)) * duration;
+        applyAnimationAt(sc, scene, t);
+        const def = sampledCamera(scene, activeCamera, t);
+        const cam = cameraObject({ ...def, aspect: width / height });
+        const canvas = grab(tmp, sc, cam, width, height, helpers);
+        frames.push(canvas.toDataURL('image/png'));
+
+        if (i % 5 === 0) {
+          setStatus({ text: `正在渲染帧… ${i + 1}/${totalFrames}`, bad: false });
+          // eslint-disable-next-line no-await-in-loop
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+      }
+
+      setStatus({ text: `正在服务端合成 ${totalFrames} 帧…`, bad: false });
+      const res = await fetch(ASSEMBLE_ROUTE, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: `${slug(activeCamera.name)}-move-${stamp()}`,
+          fps,
+          frames,
+          meta: { camera: activeCamera.name, width, height, duration },
+        }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok || payload.error) throw new Error(payload.error || `HTTP ${res.status}`);
+
+      setLastDir(payload.dir);
+      setStatus({
+        text: `已在服务端合成 ${payload.frames} 帧（${payload.encoder}，${fps}fps）→ ${payload.dir}`,
+        bad: false,
+      });
+    } catch (error) {
+      setStatus({ text: `视频合成失败：${(error && error.message) || error}`, bad: true });
+    } finally {
+      sc.background = savedBackground;
+      if (tmp) tmp.dispose();
+      exportingRef.current = false;
+      setBusy('');
+    }
+  }
+
   async function saveScene() {
     setBusy('save');
     try {
@@ -3145,12 +3256,17 @@ function Director() {
           'button',
           {
             onClick: exportVideo,
-            disabled: !!busy,
-            title: encodable()
-              ? '逐帧精确编码 MP4（本环境支持 WebCodecs）'
-              : '本环境无 WebCodecs，将实时采集为预览视频',
+            disabled: !!busy || videoRoute === 'none',
+            title:
+              videoRoute === 'server'
+                ? '服务端用 ffmpeg 逐帧合成 MP4（帧精确，任何浏览器都可用）'
+                : videoRoute === 'webcodecs'
+                  ? '在页面内用 WebCodecs 逐帧精确编码 MP4'
+                  : videoRoute === 'preview'
+                    ? '本环境无精确编码器，将实时采集为预览视频（帧率与时长不精确）'
+                    : '本环境没有可用的视频编码方式，请改用「PNG 序列」',
           },
-          busy === 'video' ? '渲染中…' : encodable() ? '导出视频' : '预览视频',
+          busy === 'video' ? '渲染中…' : videoRoute === 'preview' ? '预览视频' : '导出视频',
         ),
         h(
           'button',

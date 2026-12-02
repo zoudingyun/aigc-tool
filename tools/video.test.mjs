@@ -169,8 +169,11 @@ await page.waitForTimeout(1600);
 
 /* ---- render the sequence ---- */
 {
-  // The recorder-based export is labelled as a preview; the frame-exact route is the sequence.
-  const button = page.getByRole('button', { name: /预览视频/ });
+  /*
+   * The label depends on which route the panel picked, so match either form. This page has no
+   * server assembly route and no WebCodecs, so it should land on the preview.
+   */
+  const button = page.getByRole('button', { name: /导出视频|预览视频/ });
   check('the toolbar offers a video export', (await button.count()) === 1);
 
   const started = Date.now();
