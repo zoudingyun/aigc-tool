@@ -34,6 +34,7 @@ const suites = [
   ['region resizing', 'splitter.test.mjs'],
   ['detached window', 'popout.test.mjs'],
   ['detached window page', 'popout-page.test.mjs'],
+  ['detached lock mask', 'lockmask.test.mjs'],
   ['framing box and spawn placement', 'frame.test.mjs'],
   ['camera view stays clean', 'clean-frame.test.mjs'],
   ['gizmo and camera helpers', 'gizmo.test.mjs'],

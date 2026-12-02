@@ -508,7 +508,7 @@ const CSS = `
   --text:#e6e6e6; --text-dim:#a0a0a0; --text-faint:#838383;
   --sel:#4772b3; --sel-hover:#5285c9; --accent:#f0a83a; --danger:#e60000;
   --key:#bfbfbf; --curve:#4ec9b0;
-  display:flex;flex-direction:column;height:100%;overflow:hidden;
+  display:flex;flex-direction:column;height:100%;overflow:hidden;position:relative;
   background:var(--bg);color:var(--text);user-select:none;
   font:12px/1.4 "Inter","Segoe UI","Microsoft YaHei",system-ui,sans-serif;
   -webkit-font-smoothing:antialiased;
@@ -697,11 +697,15 @@ const CSS = `
 .d3d .lightbox img{max-width:92vw;max-height:92vh}
 .d3d .rename{width:100%;padding:1px 3px;font:inherit}
 
-/* Shown in the main panel while the real work happens in the detached window. */
-.d3d .detached-note{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:32px;text-align:center;background:var(--bg);color:var(--text)}
-.d3d .detached-note strong{font-size:14px;font-weight:600}
-.d3d .detached-note p{margin:0;max-width:520px;font-size:12px;line-height:1.7;color:var(--text-dim)}
-.d3d .detached-note .addrow{justify-content:center;margin-top:10px}
+/* Shown over the panel while the real work happens in the detached window. */
+.d3d .detach-mask{position:absolute;inset:0;z-index:40;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(12,15,19,.78);backdrop-filter:blur(2px);cursor:not-allowed}
+@media (prefers-color-scheme: light){.d3d .detach-mask{background:rgba(232,236,242,.82)}}
+.d3d .detach-card{display:flex;flex-direction:column;align-items:center;gap:10px;max-width:520px;padding:26px 30px;text-align:center;border:1px solid var(--line);border-radius:6px;background:var(--bg);box-shadow:0 16px 48px rgba(0,0,0,.45);cursor:default}
+.d3d .detach-badge{display:flex;align-items:center;justify-content:center;width:44px;height:44px;border-radius:50%;background:var(--sel);color:#fff}
+.d3d .detach-card strong{font-size:15px;font-weight:600}
+.d3d .detach-card p{margin:0;font-size:12px;line-height:1.75;color:var(--text-dim)}
+.d3d .detach-actions{display:flex;gap:8px;margin-top:6px}
+.d3d .detach-actions button{min-width:104px;padding:5px 12px}
 
 /* ---------- splitters ---------- */
 /*
@@ -1302,7 +1306,12 @@ function Director() {
       rendererRef.current = null;
       sceneRef.current = null;
     };
-  }, []);
+    /*
+     * `detached` belongs here: the editor is unmounted while the detached window owns the
+     * scene, which tears the canvas out of the DOM. Without re-running on the way back the
+     * viewport stayed blank after every detach round-trip.
+     */
+  }, [detached]);
 
   /*
    * Object graph sync.
@@ -1559,7 +1568,12 @@ function Director() {
       sc.remove(helper);
       gizmoRef.current = null;
     };
-  }, [fatal]);
+    /*
+     * `detached` is a dependency because the stage is unmounted while the detached window
+     * holds the scene: the host ref is null then, so this effect must run again when the
+     * editor comes back or the viewport would stay permanently blank.
+     */
+  }, [fatal, detached]);
 
   /* Attach the gizmo to whichever object is selected, and only in free view. */
   React.useEffect(() => {
@@ -1777,7 +1791,8 @@ function Director() {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
-  }, [fatal]);
+    // Rebind after a detach round-trip: the canvas element is recreated with the stage.
+  }, [fatal, detached]);
 
   const addAnimTrack = (kind, item, prop) => {
     const key = trackKey(kind, item.id, prop.key);
@@ -2335,7 +2350,8 @@ function Director() {
     const ro = new ResizeObserver(measure);
     ro.observe(host);
     return () => ro.disconnect();
-  }, [fatal]);
+    // Re-measure whenever the stage returns from a detach round-trip.
+  }, [fatal, detached]);
 
   const shotRect = (() => {
     const { w, h } = viewportSize;
@@ -2421,27 +2437,15 @@ function Director() {
       ),
     ),
 
-    /* ---------- body: project tree | monitor + transport | inspector ---------- */
-    detached &&
+    /*
+     * While detached, the editor itself is not rendered at all. Hiding it behind a mask would
+     * leave a live canvas and timeline one stray event away from reacting; not mounting it
+     * removes that possibility entirely.
+     */
+    !detached &&
       h(
         'div',
-        { className: 'detached-note' },
-        h('div', null, h('strong', null, '3D 导演台已在独立窗口中运行')),
-        h(
-          'p',
-          null,
-          '在独立窗口里继续编辑。点左侧栏的「3D 导演台」图标会把那个窗口带到前台；关闭它即可收回。',
-        ),
-        h(
-          'div',
-          { className: 'addrow' },
-          h('button', { onClick: openDetached, disabled: detachBusy }, '聚焦独立窗口'),
-          h('button', { onClick: closeDetached, disabled: detachBusy }, '关闭并收回'),
-        ),
-      ),
-    h(
-      'div',
-      { className: 'body' },
+        { className: 'body' },
       h(
         'div',
         { className: 'col-left', style: { width: layout.left } },
@@ -2755,7 +2759,8 @@ function Director() {
     ),
 
     /* ---------- timeline spans the full width beneath the body ---------- */
-    showTimeline &&
+    !detached &&
+      showTimeline &&
       h(Splitter, {
         h,
         React,
@@ -2766,7 +2771,8 @@ function Director() {
         max: Math.max(200, layoutHeight * 0.62),
         onResize: resizePart('timeline'),
       }),
-    showTimeline &&
+    !detached &&
+      showTimeline &&
       h(Timeline, {
         h,
         React,
@@ -2779,6 +2785,49 @@ function Director() {
         animatable: { props: ANIMATABLE, targets: ANIM_TARGETS },
         height: layout.timeline,
       }),
+
+    /*
+     * Detached lock screen.
+     *
+     * While the real editor lives in its own window, this panel must not accept input at all.
+     * A notice rendered above the interface left the canvas, gizmo and timeline live behind it,
+     * so a click that looked like it landed on the notice still rotated the camera. This is a
+     * full-cover overlay that swallows every pointer and keyboard event, and the working UI is
+     * not rendered behind it in the first place.
+     */
+    detached &&
+      h(
+        'div',
+        {
+          className: 'detach-mask',
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': '3D 导演台已在独立窗口中打开',
+          // Belt and braces: pointer events are blocked by CSS, but a stray event that reaches
+          // the mask must not fall through to the panel either.
+          onPointerDown: (e) => e.stopPropagation(),
+          onClick: (e) => e.stopPropagation(),
+          onWheel: (e) => e.stopPropagation(),
+          onKeyDown: (e) => e.stopPropagation(),
+        },
+        h(
+          'div',
+          { className: 'detach-card' },
+          h('div', { className: 'detach-badge' }, h(CubeGlyph, { size: 22 })),
+          h('strong', null, '3D 导演台已在独立窗口中打开'),
+          h(
+            'p',
+            null,
+            '主界面已锁定，避免两个窗口同时编辑同一场景。请在独立窗口里继续操作；点左侧栏图标会把它带到前台，关闭它即可回到这里。',
+          ),
+          h(
+            'div',
+            { className: 'detach-actions' },
+            h('button', { className: 'primary', onClick: openDetached, disabled: detachBusy }, '切到独立窗口'),
+            h('button', { onClick: closeDetached, disabled: detachBusy }, '关闭并收回'),
+          ),
+        ),
+      ),
   );
 }
 
