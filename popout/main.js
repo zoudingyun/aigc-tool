@@ -15,16 +15,17 @@ const os = require('node:os');
 const { app, BrowserWindow, ipcMain, shell, nativeTheme } = require('electron');
 
 /*
- * A private userData directory.
+ * A private userData directory, keyed to this installation.
  *
  * Electron keys its single-instance lock on userData. Sharing the default directory with any
- * other Electron app on the machine (dsh-pet keeps one too) made requestSingleInstanceLock()
- * fail at startup, so this window silently quit before ever appearing. A per-app directory
- * removes that coupling.
+ * other Electron app (dsh-pet keeps one too) made requestSingleInstanceLock() fail, so this
+ * window silently quit before appearing. Keying the directory to the app path also keeps two
+ * checkouts of this plugin from locking each other out.
  */
+const APP_ID = require('node:crypto').createHash('sha1').update(__dirname).digest('hex').slice(0, 8);
 app.setPath(
   'userData',
-  path.join(process.env.APPDATA || path.join(os.homedir(), '.config'), 'd3d-director-popout'),
+  path.join(process.env.APPDATA || path.join(os.homedir(), '.config'), `d3d-director-popout-${APP_ID}`),
 );
 
 // Electron refuses to start from within its own resources dir; the app dir is enough.

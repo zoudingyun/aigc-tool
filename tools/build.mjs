@@ -2,11 +2,18 @@ import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { copyFileSync, existsSync } from 'node:fs';
+import { prepare } from './prepare.mjs';
 
 // Resolve everything relative to this file so the repository works from any checkout path.
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');
 const outfile = join(root, 'dist', 'client.js');
+
+const ready = prepare();
+if (!ready.ok) {
+  console.error(`cannot build: ${ready.reason}`);
+  process.exit(1);
+}
 
 await build({
   entryPoints: [join(root, 'src', 'client.src.js')],

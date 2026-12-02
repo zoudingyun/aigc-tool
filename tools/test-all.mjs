@@ -5,8 +5,18 @@
  */
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
+import { prepare } from './prepare.mjs';
 
 const here = import.meta.dirname;
+
+// `src/anim.js` imports `three`; make it resolvable from a checkout where dependencies live
+// in tools/node_modules before the Node-side suites start.
+const ready = prepare();
+if (!ready.ok) {
+  console.log(`\ncannot run the suites: ${ready.reason}\n`);
+  process.exit(1);
+}
+
 const suites = [
   ['animation math', 'anim.test.mjs'],
   ['host save route', 'host.test.mjs'],
