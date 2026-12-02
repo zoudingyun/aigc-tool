@@ -18,7 +18,13 @@ export function crc32(bytes) {
 
 function toBytes(entry) {
   if (typeof entry.text === 'string') return new TextEncoder().encode(entry.text);
-  const match = /^data:[^;]+;base64,(.*)$/i.exec(String(entry.dataUrl || ''));
+  /*
+   * Data URLs carry optional parameters before `;base64` — `data:video/mp4;codecs=avc1;base64,…`
+   * is what a Blob reports once a codec was named. The original pattern required `;base64`
+   * immediately after the type, so every such entry failed to parse and the export aborted with
+   * "cannot decode <file>".
+   */
+  const match = /^data:[^,]*?;base64,([\s\S]*)$/i.exec(String(entry.dataUrl || ''));
   if (!match) throw new Error('cannot decode ' + entry.name);
   const binary = atob(match[1]);
   const bytes = new Uint8Array(binary.length);

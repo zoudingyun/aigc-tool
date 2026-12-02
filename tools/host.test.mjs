@@ -149,6 +149,30 @@ console.log('\nrejects unsafe input');
   check('rejects malformed data URL', badDataUrl.status === 400, String(badDataUrl.status));
 }
 
+/*
+ * A rendered video arrives with a codec parameter in its media type. The route used to require
+ * `;base64` immediately after the type, so the host rejected every video the panel produced.
+ */
+{
+  const payload = 'AAECAwQ=';
+  const withCodecs = await save.fetch(
+    post({ name: 'shot', files: [{ name: 'preview.mp4', dataUrl: `data:video/mp4;codecs=avc1.42e01e;base64,${payload}` }] }),
+  );
+  check('accepts a data URL carrying codec parameters', withCodecs.status === 200, String(withCodecs.status));
+
+  const written = JSON.parse(await withCodecs.text());
+  check(
+    'writes the codec-parameter file with its real bytes',
+    (written.files || []).some((f) => f && f.name === 'preview.mp4' && f.bytes === 5),
+    JSON.stringify(written.files),
+  );
+
+  const multiple = await save.fetch(
+    post({ name: 'shot2', files: [{ name: 'a.webm', dataUrl: `data:video/webm;codecs=vp9;foo=bar;base64,${payload}` }] }),
+  );
+  check('accepts several media-type parameters', multiple.status === 200, String(multiple.status));
+}
+
 console.log('\nfalls back loudly when nothing can supply a destination');
 {
   const bare = new Map();

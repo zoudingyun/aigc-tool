@@ -26,7 +26,16 @@ function safeSegment(value, fallback) {
 }
 
 function decodeDataUrl(dataUrl) {
-  const match = /^data:([a-z0-9.+/-]+);base64,([A-Za-z0-9+/=]+)$/i.exec(String(dataUrl));
+  /*
+   * A Blob whose type includes a codec reports `data:video/mp4;codecs=avc1;base64,…`, so the
+   * parameters between the media type and `;base64` have to be tolerated. Requiring `;base64`
+   * right after the type rejected every video file.
+   *
+   * The payload stays restricted to the base64 alphabet: Node's decoder silently yields an
+   * empty buffer for garbage instead of throwing, so a permissive pattern would accept
+   * `base64,!!!!` and write an empty file rather than reporting the error.
+   */
+  const match = /^data:([^;,]+)(?:;[^,]*)?;base64,([A-Za-z0-9+/=\s]+)$/i.exec(String(dataUrl));
   if (!match) throw new Error('unsupported data URL');
   return { mediaType: match[1].toLowerCase(), bytes: Buffer.from(match[2], 'base64') };
 }

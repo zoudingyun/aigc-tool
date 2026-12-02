@@ -2637,6 +2637,20 @@ function Director() {
       // Let the sampler pick up the final frame before closing the file.
       // eslint-disable-next-line no-await-in-loop
       await paceFrame(fps);
+      // eslint-disable-next-line no-await-in-loop
+      await paceFrame(fps);
+
+      /*
+       * A very short clip can finish before the recorder has flushed anything, which produced
+       * an empty file for sub-second sequences. Wait for the first chunk (bounded, so a
+       * genuinely broken encoder still reports the error) before stopping.
+       */
+      const flushDeadline = Date.now() + 4000;
+      while (chunks.length === 0 && Date.now() < flushDeadline) {
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+
       recorder.stop();
       await stopped;
 
