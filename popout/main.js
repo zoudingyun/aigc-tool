@@ -55,7 +55,19 @@ function createWindow() {
   });
 
   win.loadFile(PANEL);
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => {
+    win.show();
+    /*
+     * The host watches stdout for these two markers. `WINDOW_VISIBLE` is the honest signal that
+     * a window actually appeared — a child process that starts but never shows anything is
+     * exactly the failure a process-level check cannot see.
+     */
+    process.stdout.write(`WINDOW_VISIBLE ${JSON.stringify(win.getBounds())}\n`);
+  });
+  // A page that fails to load leaves an empty window; report it rather than hanging.
+  win.webContents.on('did-fail-load', (_event, code, description, url) => {
+    process.stdout.write(`PAGE_FAILED ${code} ${description} ${url}\n`);
+  });
   win.on('closed', () => {
     win = null;
     app.quit();

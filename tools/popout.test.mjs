@@ -69,7 +69,9 @@ const call = (body) =>
 
 /* ---- the page assets the window needs all exist ---- */
 {
-  for (const file of ['index.html', 'main.js', 'preload.js', 'runtime.js', 'client.js', 'react.js', 'react-dom.js']) {
+  // `package.json` matters most: without a manifest naming `main`, Electron refuses the
+  // directory and exits before drawing anything.
+  for (const file of ['package.json', 'main.js', 'preload.js', 'runtime.js', 'client.js', 'react.js', 'react-dom.js', 'index.html']) {
     check(`popout asset exists: ${file}`, existsSync(join(bundleDir, 'popout', file)));
   }
 }
@@ -82,16 +84,23 @@ const call = (body) =>
   if (!body.ok) {
     // No Electron on this machine is a legitimate, reported condition rather than a failure of
     // the plugin; record it so the run still says what happened.
-    check('opening reports a reason when Electron is unavailable', typeof body.error === 'string', JSON.stringify(body));
+    check('opening reports a reason when it cannot open', typeof body.error === 'string', JSON.stringify(body));
     console.log('  NOTE  open skipped: ' + body.error);
   } else {
     check('opening succeeds', body.ok === true, JSON.stringify(body));
+    /*
+     * The route now waits for the child to report a visible window, so `visible` here is
+     * evidence that pixels exist on screen rather than merely that a process started. That
+     * distinction is the whole point: a missing manifest used to look like success.
+     */
+    check('the window actually became visible', body.visible === true, JSON.stringify(body));
 
-    // Give Electron time to start and load the page, then confirm the host tracks the child.
-    await new Promise((resolve) => setTimeout(resolve, 6000));
     const statusRes = await call({ action: 'status' });
     const status = await statusRes.json();
     check('the host reports the window as open', status.open === true, JSON.stringify(status));
+    check('the host reports it visible', status.visible === true, JSON.stringify(status));
+    check('the window reported its on-screen bounds', status.bounds && status.bounds.width > 300, JSON.stringify(status.bounds));
+    check('no page-load failure was reported', !status.error, status.error);
 
     // A second open must focus the existing window, never spawn a duplicate.
     const again = await (await call({ action: 'open', boot: {} })).json();

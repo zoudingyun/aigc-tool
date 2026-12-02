@@ -180,6 +180,8 @@ export async function apply(ctx) {
   let child = null;
   let lastBounds = null;
   let lastError = null;
+  // True only once the child reports that a window is actually on screen.
+  let windowReady = false;
 
   const stopChild = async () => {
     const running = child;
@@ -208,8 +210,15 @@ export async function apply(ctx) {
     }
 
     const appDir = join(packageRoot, 'popout');
-    if (!existsSync(join(appDir, 'index.html'))) {
-      return { ok: false, error: '弹窗资源缺失：popout/index.html 不存在。' };
+    // Electron will not treat a directory as an app without a manifest that names its entry.
+    for (const [file, why] of [
+      ['package.json', 'Electron 需要它才知道入口文件'],
+      ['main.js', '窗口主进程脚本'],
+      ['index.html', '面板页面'],
+    ]) {
+      if (!existsSync(join(appDir, file))) {
+        return { ok: false, error: `弹窗资源缺失：popout/${file} 不存在（${why}）。` };
+      }
     }
 
     const env = { ...process.env, D3D_BOOT: JSON.stringify(bootInfo || {}) };
@@ -219,7 +228,7 @@ export async function apply(ctx) {
     const spawned = spawn(electron, [appDir], {
       cwd: appDir,
       env,
-      // A piped stdin carries the "focus" command; stdout reports bounds back.
+      // A piped stdin carries the "focus" command; stdout reports bounds and readiness back.
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: false,
     });
@@ -228,7 +237,17 @@ export async function apply(ctx) {
     spawned.stdout?.setEncoding('utf8');
     spawned.stdout?.on('data', (chunk) => {
       const text = String(chunk);
-      if (text.includes('READY')) lastBounds = lastBounds || null;
+      const visible = /WINDOW_VISIBLE (\{[^}]*\})/.exec(text);
+      if (visible) {
+        try {
+          lastBounds = JSON.parse(visible[1]);
+        } catch {
+          /* ignore a malformed report */
+        }
+        windowReady = true;
+      }
+      const failed = /PAGE_FAILED (\d+) ([^]*?) (\S+)/.exec(text);
+      if (failed) lastError = `页面加载失败（${failed[1]}）：${failed[2]}`;
       const match = /BOUNDS (\{[^}]*\})/.exec(text);
       if (match) {
         try {
@@ -246,6 +265,7 @@ export async function apply(ctx) {
     });
     spawned.on('exit', () => {
       if (child === spawned) child = null;
+      windowReady = false;
     });
     spawned.on('error', () => {
       if (child === spawned) child = null;
@@ -268,10 +288,26 @@ export async function apply(ctx) {
             if (child) {
               // Already detached: raise it instead of opening a second window.
               child.stdin?.write('focus\n');
-              return json({ ok: true, already: true, focused: true });
+              return json({ ok: true, already: true, focused: true, visible: windowReady });
             }
             const result = launchDetached(body.boot || {});
-            return result.ok ? json({ ok: true, already: false }) : json(result, 503);
+            if (!result.ok) return json(result, 503);
+
+            /*
+             * Report only after the window has actually appeared. Returning success the moment
+             * the process spawned hid a real failure once: a missing manifest made Electron
+             * exit before drawing anything, and the panel still said it had opened.
+             */
+            const deadline = Date.now() + 12000;
+            while (!windowReady && child && Date.now() < deadline) {
+              await new Promise((resolve) => setTimeout(resolve, 150));
+            }
+            if (!windowReady) {
+              const reason = lastError || '独立窗口未能在 12 秒内显示';
+              await stopChild();
+              return json({ ok: false, error: reason }, 503);
+            }
+            return json({ ok: true, already: false, visible: true });
           }
 
           if (action === 'close') {
@@ -280,7 +316,7 @@ export async function apply(ctx) {
           }
 
           if (action === 'status') {
-            return json({ ok: true, open: !!child, bounds: lastBounds });
+            return json({ ok: true, open: !!child, visible: windowReady, bounds: lastBounds, error: lastError });
           }
 
           return json({ error: '不支持的操作。' }, 400);

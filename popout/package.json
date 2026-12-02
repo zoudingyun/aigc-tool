@@ -1,0 +1,7 @@
+{
+  "name": "d3d-director-popout",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Detached window host for the 3D director panel. Launched by the DSH plugin, never installed on its own.",
+  "main": "main.js"
+}
