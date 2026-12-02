@@ -97,15 +97,22 @@ async function writeShots(root, name, files) {
  * panel. The browser-side WebCodecs path is a client capability and disappears the moment the
  * page is served to a machine without it.
  *
- * Resolution order: an explicit override, then PATH, then the handful of locations these
- * binaries are commonly dropped into. Returning undefined is normal — the panel then simply
- * offers the sequence download instead of a video.
+ * Resolution order: the binary vendored with this plugin, then an explicit override, then PATH,
+ * then the handful of locations these binaries are commonly dropped into. The vendored copy is
+ * first so a distributed install works with nothing preinstalled; the override still wins for
+ * anyone who wants a different build.
+ *
+ * Returning undefined is normal — the panel then offers the PNG sequence instead of a video.
  */
 function findFfmpeg() {
   const candidates = [];
+  const exe = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
+
+  // Shipped with the plugin so a fresh install can render video without system setup.
+  candidates.push(join(packageRoot, 'vendor', 'ffmpeg', exe));
+
   if (process.env.D3D_FFMPEG_PATH) candidates.push(process.env.D3D_FFMPEG_PATH);
 
-  const exe = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
   for (const dir of (process.env.PATH || '').split(process.platform === 'win32' ? ';' : ':')) {
     if (dir) candidates.push(join(dir, exe));
   }

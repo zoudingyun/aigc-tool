@@ -1,0 +1,8 @@
+# Binary assets must stay byte-identical across platforms: mark them binary so git never
+# applies line-ending translation, which would corrupt an executable.
+*.exe binary
+*.dll binary
+*.png binary
+
+# The vendored ffmpeg build is large and must not be diffed as text.
+vendor/ffmpeg/ffmpeg binary

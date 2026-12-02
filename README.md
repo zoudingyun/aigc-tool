@@ -39,7 +39,9 @@
 - 时间轴支持缓动预设与自定义贝塞尔手柄的存储，但**曲线手柄还没有可视化编辑器**，目前只能在预设之间切换。
 - 动画只在编辑视图里实时生效；`导出参考图` / `导出分镜` 仍渲染当前时刻的姿态，序列输出请用「导出视频」或「PNG 序列」。
 - 视频能力取决于运行环境，三条路径自动选择：服务端 ffmpeg → 页面内 WebCodecs → 实时采集预览。界面文案随实际能力变化。
-- 服务端合成需要本机有 ffmpeg：设 `D3D_FFMPEG_PATH` 指向它，或装到 PATH 里。没有时会明确报错并提示改用 PNG 序列，不会静默降级。
+- **插件自带 FFmpeg**（`vendor/ffmpeg/ffmpeg.exe`，约 79MB），装好即可用，不需要用户自己配。查找顺序：随附二进制 → `D3D_FFMPEG_PATH` → PATH → 常见安装位置。
+- `vendor/ffmpeg/` 里是 GPLv3 构建（含 libx264），分发时须附带其许可证并提供对应源码获取方式，详见 `vendor/ffmpeg/README.md`。不想分发 GPL 二进制就删掉该目录，功能会自动退到系统 ffmpeg。
+- 更新随附版本：`node tools/refresh-ffmpeg.mjs`。
 - Windows 上若 ffmpeg 未编译 `libx264`，会自动改用 `h264_mf`（MediaFoundation）编码，两条都能出 mp4。
 - 自由视角下的机位标记按固定尺寸绘制，不随距离缩放，因此在很近观察时会显得偏大。
 - 界面文案为中文；英文 locale 只提供插件标题与描述。
