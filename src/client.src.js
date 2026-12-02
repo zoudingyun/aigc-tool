@@ -1027,6 +1027,15 @@ function Director() {
   // Refs filled by the renderer effect are not reactive; this flag makes the free-view
   // notice appear on first paint instead of only after some later state change.
   const [viewerReady, setViewerReady] = React.useState(false);
+  /*
+   * Bumped every time a fresh three.js scene is built.
+   *
+   * The effects that populate the scene depend on the data they render, not on the scene
+   * object itself. When the editor was unmounted and rebuilt (a detach round-trip) their
+   * dependencies were unchanged, so they never re-ran and the new scene stayed empty. This
+   * counter is the missing dependency: a new scene means everything must be re-populated.
+   */
+  const [sceneEpoch, setSceneEpoch] = React.useState(0);
   const [resolution, setResolution] = React.useState(1024);
   const [shots, setShots] = React.useState([]);
   const [lastDir, setLastDir] = React.useState('');
@@ -1038,6 +1047,8 @@ function Director() {
   const sceneRef = React.useRef(null);
   const freeCamRef = React.useRef(null);
   const controlsRef = React.useRef(null);
+  // Survives a stage rebuild: the free-camera pose the user had orbited to.
+  const freePoseRef = React.useRef(null);
   const objectsRef = React.useRef(new Map());
   const helpersRef = React.useRef([]);
   const dragRef = React.useRef(null);
@@ -1196,16 +1207,31 @@ function Director() {
      * Start far enough back that the scene AND the shot camera standing beside it are both
      * inside the frame; from a closer default the camera indicator sits off-screen and the
      * user has no way to see or reason about where their shot camera is.
+     *
+     * If this scene is being rebuilt — the editor was unmounted for a detach round-trip — the
+     * pose the user had orbited to is reused. Snapping back to the default framing would make
+     * the panel look like it had changed its contents.
      */
+    const savedPose = freePoseRef.current;
     cam.position.set(9.5, 6.2, 11);
+    if (savedPose) cam.position.copy(savedPose.position);
     freeCamRef.current = cam;
 
     const controls = new OrbitControls(cam, renderer.domElement);
     controls.target.set(0.7, 1, 0);
+    if (savedPose) controls.target.copy(savedPose.target);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
     controls.maxPolarAngle = Math.PI / 2 - 0.03;
     controlsRef.current = controls;
+    // Expose the live pose so a rebuild can restore it and a test can assert on it.
+    const rememberPose = () => {
+      const pose = { position: cam.position.clone(), target: controls.target.clone() };
+      freePoseRef.current = pose;
+      window.__d3dCamPose = { position: pose.position.toArray(), target: pose.target.toArray() };
+    };
+    rememberPose();
+    controls.addEventListener('end', rememberPose);
 
     let raf = 0;
     /*
@@ -1295,6 +1321,8 @@ function Director() {
     void pending;
     loop();
     setViewerReady(true);
+    // Announce the new scene so the population effects run against it.
+    setSceneEpoch((n) => n + 1);
 
     return () => {
       cancelAnimationFrame(raf);
@@ -1305,6 +1333,17 @@ function Director() {
       renderer.domElement.remove();
       rendererRef.current = null;
       sceneRef.current = null;
+      /*
+       * Every mesh cache belongs to the scene that was just disposed. Leaving them populated
+       * made a rebuilt scene believe its objects already existed, so it updated meshes that
+       * were no longer attached to anything and drew an empty viewport.
+       */
+      objectsRef.current.clear();
+      shapeKeyRef.current.clear();
+      helpersRef.current = [];
+      pathRef.current = null;
+      gizmoRef.current = null;
+      // The pose is deliberately NOT cleared: it is the state a rebuild must restore.
     };
     /*
      * `detached` belongs here: the editor is unmounted while the detached window owns the
@@ -1392,7 +1431,7 @@ function Director() {
       light.position.set(Math.cos(el) * Math.sin(az) * 12, Math.sin(el) * 12, Math.cos(el) * Math.cos(az) * 12);
       light.intensity = scene.light.intensity;
     }
-  }, [scene.objects, scene.light, scene.tracks, time, fatal]);
+  }, [scene.objects, scene.light, scene.tracks, time, fatal, sceneEpoch]);
 
   /*
    * Camera visualisation. Without it the free view cannot show where a shot camera sits or
@@ -1507,7 +1546,7 @@ function Director() {
         else child.material?.dispose?.();
       });
     };
-  }, [scene.cameras, scene.activeCamera, view, fatal]);
+  }, [scene.cameras, scene.activeCamera, view, fatal, sceneEpoch]);
 
   /*
    * Object gizmo. TransformControls moves the real mesh; while it is attached it owns the
@@ -1586,7 +1625,7 @@ function Director() {
     } else {
       gizmo.detach();
     }
-  }, [selected, view, gizmoMode, scene.objects]);
+  }, [selected, view, gizmoMode, scene.objects, sceneEpoch]);
 
   /*
    * Motion path for the selected object, drawn in the free view.
@@ -1635,7 +1674,7 @@ function Director() {
       sc.remove(group);
       disposeTree(group);
     };
-  }, [selected, scene.tracks, view, fatal]);
+  }, [selected, scene.tracks, view, fatal, sceneEpoch]);
 
   /* Alt-click on the motion curve adds a keyframe; alt-click on a point removes it. */
   React.useEffect(() => {
