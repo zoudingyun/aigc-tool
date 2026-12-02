@@ -103,7 +103,7 @@ await page.waitForTimeout(1600);
 await page.getByRole('button', { name: '机位', exact: true }).click();
 await page.waitForTimeout(400);
 
-await page.getByRole('button', { name: /导出视频/ }).click();
+await page.getByRole('button', { name: /预览视频/ }).click();
 await page.waitForFunction(() => {
   const t = (document.querySelector('#panel-host .statusbar, #panel-host .status') || {}).textContent || '';
   return /已渲染|失败/.test(t);

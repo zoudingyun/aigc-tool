@@ -29,6 +29,7 @@ const suites = [
   ['editing animated properties', 'animated-edit.test.mjs'],
   ['keyframe recording', 'keyframing.test.mjs'],
   ['video sequence render', 'video.test.mjs'],
+  ['frame-exact PNG sequence', 'sequence.test.mjs'],
   ['video through the host route', 'video-host.test.mjs'],
   ['motion path editing', 'path.test.mjs'],
   ['trajectory and storyboard', 'ui3.test.mjs'],

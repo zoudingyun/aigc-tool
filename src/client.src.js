@@ -2706,6 +2706,122 @@ function Director() {
     }
   }
 
+  /*
+   * Deterministic frame-sequence render.
+   *
+   * This is the honest counterpart to the preview recorder. Every frame is rendered
+   * individually at an exact time computed from the frame index, so the output is frame-exact
+   * and repeatable: no frames are dropped, none are duplicated, and the timing cannot drift.
+   *
+   * A PNG sequence is what professional pipelines exchange, precisely because encoding is a
+   * separate step with its own settings. The browser cannot encode AVC here — WebCodecs is not
+   * available in this runtime and MediaRecorder is clock-sampled, not frame-driven — so writing
+   * numbered stills and letting an external encoder assemble them is the accurate route rather
+   * than an approximation. `sequence.json` records everything an assembler needs.
+   */
+  async function exportSequence() {
+    const renderer = rendererRef.current;
+    const sc = sceneRef.current;
+    if (!activeCamera) {
+      setStatus({ text: '当前没有可用的机位，无法渲染序列。请先在左侧新建机位。', bad: true });
+      return;
+    }
+    if (!renderer || !sc) {
+      setStatus({ text: '三维视图尚未就绪，请稍后重试。', bad: true });
+      return;
+    }
+
+    const fps = Math.max(1, Math.min(60, Math.round(scene.fps || 30)));
+    const duration = Math.max(0.1, scene.duration || 5);
+    // One frame per 1/fps of timeline; the last frame lands on the final instant.
+    const totalFrames = Math.max(2, Math.round(duration * fps));
+    const longEdge = Number(resolution) || 1024;
+    const width = round8(longEdge);
+    const height = round8(width / (activeCamera.aspect || 1.7778));
+
+    /*
+     * A sequence is many files, and the save route has a total byte ceiling. Refuse up front
+     * with an actionable message instead of failing halfway through a long render.
+     */
+    const estimated = (totalFrames * width * height * 0.45) / 1024 / 1024;
+    if (estimated > 55) {
+      setStatus({
+        text: `序列约 ${totalFrames} 帧、预估 ${Math.round(estimated)}MB，超出单次保存上限。请降低「长边」或缩短时长。`,
+        bad: true,
+      });
+      return;
+    }
+
+    setBusy('sequence');
+    exportingRef.current = true;
+    const savedBackground = sc.background;
+    const helpers = helpersRef.current;
+    let tmp = null;
+
+    try {
+      tmp = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
+      tmp.setPixelRatio(1);
+      tmp.setSize(width, height, false);
+
+      const pad = String(totalFrames - 1).length;
+      const files = [];
+      const frames = [];
+
+      for (let i = 0; i < totalFrames; i += 1) {
+        const t = (i / (totalFrames - 1)) * duration;
+        applyAnimationAt(sc, scene, t);
+        const def = sampledCamera(scene, activeCamera, t);
+        const cam = cameraObject({ ...def, aspect: width / height });
+        const canvas = grab(tmp, sc, cam, width, height, helpers);
+
+        const name = `frame.${String(i).padStart(Math.max(4, pad), '0')}.png`;
+        files.push({ name, dataUrl: canvas.toDataURL('image/png') });
+        frames.push({ index: i, name, time: Number(t.toFixed(6)) });
+
+        // Yield so the panel keeps painting during a long render.
+        if (i % 3 === 0) {
+          setStatus({ text: `正在渲染序列… ${i + 1}/${totalFrames} 帧`, bad: false });
+          // eslint-disable-next-line no-await-in-loop
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+      }
+
+      const manifest = {
+        camera: activeCamera.name,
+        resolution: { width, height },
+        fps,
+        frames: totalFrames,
+        duration,
+        units: scene.units,
+        firstFrameTime: 0,
+        lastFrameTime: Number(duration.toFixed(6)),
+        /*
+         * Stated explicitly because the two are easy to confuse: these stills carry no
+         * timeline, so the fps in this file is the only thing that defines playback speed.
+         */
+        assemble: `ffmpeg -framerate ${fps} -i frame.%0${Math.max(4, pad)}d.png -c:v libx264 -pix_fmt yuv420p out.mp4`,
+        generatedAt: new Date().toISOString(),
+        frameList: frames,
+      };
+      files.push({ name: 'sequence.json', text: JSON.stringify(manifest, null, 2) });
+      files.push({ name: 'scene.json', text: JSON.stringify(scene, null, 2) });
+
+      const saved = await saveFiles(`${slug(activeCamera.name)}-seq-${stamp()}`, files);
+      setLastDir(saved.via === 'host' ? saved.dir : `${saved.zip}（浏览器下载）`);
+      setStatus({
+        text: describeSave(saved, `已渲染 ${totalFrames} 帧序列（${fps}fps，${width}×${height}）`),
+        bad: saved.via !== 'host',
+      });
+    } catch (error) {
+      setStatus({ text: `序列渲染失败：${(error && error.message) || error}`, bad: true });
+    } finally {
+      sc.background = savedBackground;
+      if (tmp) tmp.dispose();
+      exportingRef.current = false;
+      setBusy('');
+    }
+  }
+
   async function saveScene() {
     setBusy('save');
     try {
@@ -2920,8 +3036,13 @@ function Director() {
         h('button', { onClick: exportStoryboard, disabled: !!busy }, '分镜'),
         h(
           'button',
-          { onClick: exportVideo, disabled: !!busy, title: '按时间轴逐帧渲染成视频' },
-          busy === 'video' ? '渲染中…' : '导出视频',
+          { onClick: exportVideo, disabled: !!busy, title: '实时采集的预览视频，方便快速看运镜节奏' },
+          busy === 'video' ? '渲染中…' : '预览视频',
+        ),
+        h(
+          'button',
+          { onClick: exportSequence, disabled: !!busy, title: '逐帧精确渲染 PNG 序列，供外部编码成片' },
+          busy === 'sequence' ? '序列中…' : 'PNG 序列',
         ),
         h('button', { className: 'primary', onClick: exportPasses, disabled: !!busy }, '导出参考图'),
         h(
