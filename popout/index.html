@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>3D 导演台</title>
+    <!--
+      All assets are local. The DSH server is reached only through fetch for saving, which the
+      runtime narrows to this window's own origin plus the launch token.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src *; font-src 'self'"
+    />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #3d3d3d;
+      }
+      @media (prefers-color-scheme: light) {
+        html,
+        body {
+          background: #dbdbdb;
+        }
+      }
+      #root {
+        height: 100%;
+      }
+      #boot-error {
+        display: none;
+        position: absolute;
+        inset: 0;
+        padding: 24px;
+        font: 13px/1.7 system-ui, sans-serif;
+        color: #e6e6e6;
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <div id="boot-error"></div>
+    <script src="./react.js"></script>
+    <script src="./react-dom.js"></script>
+    <script src="./runtime.js"></script>
+  </body>
+</html>

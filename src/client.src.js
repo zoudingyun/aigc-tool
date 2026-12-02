@@ -1,0 +1,2883 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { TransformControls } from 'three/addons/controls/TransformControls.js';
+import { buildZip } from './zip.js';
+import { sampleTrack, buildPath, pointOnPath, nearestArcFraction, timeAtArcFraction, upsertKeyframe } from './anim.js';
+import { Timeline, trackKey } from './timeline.js';
+
+const ID = '@local/dsh-3d-director';
+const SAVE_ROUTE = '/api/3d-director/save';
+const POPOUT_ROUTE = '/api/3d-director/popout';
+
+/* `react` comes from the DSH browser module table and is assigned inside the factory. */
+let React;
+const h = (...args) => React.createElement(...args);
+
+const uid = (prefix) => `${prefix}-${Math.random().toString(36).slice(2, 7)}`;
+const round = (value) => Math.round(value * 1000) / 1000;
+/* Diffusion backends reject dimensions that are not multiples of 8. */
+const round8 = (value) => Math.max(8, Math.round(value / 8) * 8);
+const DEG = 180 / Math.PI;
+const RAD = Math.PI / 180;
+
+const TONES = [0xb8c4d2, 0x9fb0c2, 0xc9b8a8, 0xa8c1b6];
+const POSES = [
+  ['stand', '站立'],
+  ['walk', '行走'],
+  ['sit', '坐'],
+  ['point', '指向'],
+  ['look', '注视'],
+];
+
+const POSE_LIB = {
+  stand: { arms: [0.06, 0.06], legs: [0, 0], drop: 0 },
+  walk: { arms: [0.6, -0.6], legs: [0.42, -0.42], drop: 0.02 },
+  sit: { arms: [0.35, 0.35], legs: [-1.35, -1.35], drop: 0.62 },
+  point: { arms: [1.15, 0.06], legs: [0, 0], drop: 0 },
+  look: { arms: [0.06, 0.06], legs: [0, 0], drop: 0 },
+};
+
+/* Transform handles offered in the top bar. */
+const GIZMO_MODES = [
+  ['translate', '移动'],
+  ['rotate', '旋转'],
+  ['scale', '缩放'],
+];
+
+const ASPECTS = [  ['16:9', 1.7778],
+  ['9:16', 0.5625],
+  ['4:3', 1.3333],
+  ['3:2', 1.5],
+  ['1:1', 1],
+  ['2.39:1', 2.39],
+];
+
+/*
+ * The scene is the product's real artifact: the agent reads and writes it too, so it
+ * survives a panel remount through localStorage rather than living only in memory.
+ */
+const STORE_KEY = 'dsh-3d-director/scene/v1';
+
+function seedScene() {
+  const s = defaultScene();
+  s.activeCamera = s.cameras[0].id;
+  return s;
+}
+
+function loadScene() {
+  try {
+    const raw = window.localStorage.getItem(STORE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.objects) || !Array.isArray(parsed.cameras)) return null;
+    if (!parsed.cameras.length) return null;
+    if (!parsed.cameras.some((c) => c.id === parsed.activeCamera)) parsed.activeCamera = parsed.cameras[0].id;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function persistScene(scene) {
+  try {
+    window.localStorage.setItem(STORE_KEY, JSON.stringify(scene));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function defaultScene() {
+  return {
+    version: 2,
+    units: 'm',
+    // Animation lives beside the static values; the static value is the pose at t = 0 when a
+    // property has a track, so the inspector and the timeline never disagree.
+    duration: 5,
+    fps: 30,
+    tracks: {},
+    light: { azimuth: 42, elevation: 38, intensity: 2.4 },
+    objects: [
+      { id: uid('box'), kind: 'box', name: '方块 1', pos: [0, 0, 0], rot: [0, 0, 0], size: [1, 1, 1], tone: 0 },
+      {
+        id: uid('man'),
+        kind: 'mannequin',
+        name: '人形 1',
+        pos: [1.8, 0, 0.3],
+        rot: [0, -25, 0],
+        scale: 1,
+        tone: 1,
+        pose: 'stand',
+      },
+    ],
+    cameras: [
+      {
+        id: uid('cam'),
+        name: '机位 A',
+        pos: [4.4, 1.8, 5.2],
+        target: [0.5, 1, 0],
+        fov: 40,
+        aspect: 1.7778,
+        near: 0.1,
+        far: 200,
+      },
+    ],
+    activeCamera: null,
+  };
+}
+
+/* ---------------- animation property registry ---------------- */
+
+/*
+ * Every animatable property, with how to read and write it on an object and which editor it
+ * needs. `vec` is the arity of the value, so the timeline knows how many sub-rows to draw.
+ */
+const ANIMATABLE = {
+  object: [
+    { key: 'pos', label: '位置', vec: 3, read: (o) => o.pos, write: (o, v) => ({ ...o, pos: v }) },
+    { key: 'rot', label: '旋转', vec: 3, read: (o) => o.rot || [0, 0, 0], write: (o, v) => ({ ...o, rot: v }) },
+    {
+      key: 'scale',
+      label: '缩放',
+      vec: 3,
+      read: (o) => objectScale(o),
+      write: (o, v) => ({ ...o, scale: v }),
+    },
+    { key: 'opacity', label: '透明度', vec: 1, read: (o) => [o.opacity ?? 1], write: (o, v) => ({ ...o, opacity: v[0] }) },
+    { key: 'tone', label: '色调', vec: 1, read: (o) => [o.tone ?? 0], write: (o, v) => ({ ...o, tone: v[0] }) },
+  ],
+  camera: [
+    { key: 'pos', label: '位置', vec: 3, read: (c) => c.pos, write: (c, v) => ({ ...c, pos: v }) },
+    { key: 'target', label: '朝向点', vec: 3, read: (c) => c.target, write: (c, v) => ({ ...c, target: v }) },
+    { key: 'fov', label: '视场角', vec: 1, read: (c) => [c.fov], write: (c, v) => ({ ...c, fov: v[0] }) },
+  ],
+  light: [{ key: 'light', label: '灯光', vec: 1, read: (l) => [l.intensity], write: (l, v) => ({ ...l, intensity: v[0] }) }],
+};
+
+const ANIM_TARGETS = {
+  object: { label: '物体', list: (s) => s.objects },
+  camera: { label: '机位', list: (s) => s.cameras },
+};
+
+/** Read every animated property of one target at a time, keyed by property name. */
+function sampleObjectTracks(scene, kind, id, time) {
+  const tracks = scene.tracks || {};
+  const out = {};
+  for (const [key, frames] of Object.entries(tracks)) {
+    const [k, targetId, prop] = key.split('/');
+    if (k !== kind || targetId !== id) continue;
+    const value = sampleTrack(frames, time);
+    if (value !== undefined) out[prop] = value;
+  }
+  return out;
+}
+
+/* ---------------- geometry ---------------- */
+
+function boxMesh(size, tone) {
+  const geo = new THREE.BoxGeometry(size[0], size[1], size[2]);
+  const mat = new THREE.MeshStandardMaterial({
+    color: TONES[tone % TONES.length],
+    roughness: 0.86,
+    metalness: 0.02,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.y = size[1] / 2;
+  return mesh;
+}
+
+function mannequinMesh(tone, pose) {
+  const group = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({
+    color: TONES[tone % TONES.length],
+    roughness: 0.92,
+    metalness: 0.02,
+  });
+  const p = POSE_LIB[pose] || POSE_LIB.stand;
+  const drop = p.drop || 0;
+
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.115, 20, 16), mat);
+  head.position.y = 1.62 - drop;
+  group.add(head);
+
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.08, 12), mat);
+  neck.position.y = 1.5 - drop;
+  group.add(neck);
+
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.185, 0.155, 0.5, 16), mat);
+  torso.position.y = 1.21 - drop;
+  group.add(torso);
+
+  const hip = new THREE.Mesh(new THREE.CylinderGeometry(0.155, 0.135, 0.2, 14), mat);
+  hip.position.y = 0.87 - drop;
+  group.add(hip);
+
+  [-1, 1].forEach((side, i) => {
+    const arm = new THREE.Group();
+    arm.position.set(side * 0.235, 1.42 - drop, 0);
+    arm.rotation.z = side * -0.12;
+    arm.rotation.x = p.arms[i];
+    const upper = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.24, 6, 12), mat);
+    upper.position.y = -0.16;
+    arm.add(upper);
+    const fore = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.22, 6, 12), mat);
+    fore.position.y = -0.46;
+    arm.add(fore);
+    group.add(arm);
+  });
+
+  [-1, 1].forEach((side, i) => {
+    const leg = new THREE.Group();
+    leg.position.set(side * 0.095, 0.8 - drop, 0);
+    leg.rotation.x = p.legs[i];
+    const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.32, 6, 12), mat);
+    thigh.position.y = -0.24;
+    leg.add(thigh);
+    const shin = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.3, 6, 12), mat);
+    shin.position.y = -0.66;
+    leg.add(shin);
+    group.add(leg);
+  });
+
+  return group;
+}
+
+/*
+ * Scale is a three-component vector for every kind of object. Boxes carry their base
+ * dimensions in `size` and their handle-driven scale on top, so rebuilding the mesh never
+ * discards a scale the user just applied.
+ */
+function objectScale(o) {
+  const s = o.scale;
+  if (Array.isArray(s)) return [s[0] || 1, s[1] || 1, s[2] || 1];
+  if (typeof s === 'number' && Number.isFinite(s)) return [s, s, s];
+  return [1, 1, 1];
+}
+
+function buildObject(o) {
+  const holder = new THREE.Group();
+  holder.userData.id = o.id;
+  const body =
+    o.kind === 'mannequin' ? mannequinMesh(o.tone || 0, o.pose || 'stand') : boxMesh(o.size || [1, 1, 1], o.tone || 0);
+  body.traverse((child) => {
+    if (child.isMesh) child.userData.ownerId = o.id;
+  });
+  holder.add(body);
+  holder.position.set(o.pos[0], o.pos[1], o.pos[2]);
+  // Scene files store rotation in degrees because that is what the inspector shows.
+  holder.rotation.set((o.rot[0] || 0) * RAD, (o.rot[1] || 0) * RAD, (o.rot[2] || 0) * RAD);
+  const [sx, sy, sz] = objectScale(o);
+  holder.scale.set(sx, sy, sz);
+  return holder;
+}
+
+function disposeTree(root) {
+  root.traverse((child) => {
+    if (!child.isMesh) return;
+    child.geometry?.dispose?.();
+    if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose?.());
+    else child.material?.dispose?.();
+  });
+}
+
+/* ---------------- render passes ---------------- */
+
+const DEPTH_VERT = `
+varying float vDepth;
+void main() {
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  vDepth = -mv.z;
+  gl_Position = projectionMatrix * mv;
+}`;
+
+/*
+ * ControlNet depth maps put near geometry at white and far geometry at black.
+ * Normalising against the camera's near/far planes wastes almost the whole range on
+ * empty space, so the export narrows the window to the scene's own depth extent.
+ */
+const DEPTH_FRAG = `
+varying float vDepth;
+uniform float nearF;
+uniform float farF;
+void main() {
+  float d = clamp((vDepth - nearF) / max(farF - nearF, 0.0001), 0.0, 1.0);
+  gl_FragColor = vec4(vec3(1.0 - d), 1.0);
+}`;
+
+const NORMAL_VERT = `
+varying vec3 vN;
+void main() {
+  vN = normalize(normalMatrix * normal);
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}`;
+
+const NORMAL_FRAG = `
+varying vec3 vN;
+void main() {
+  gl_FragColor = vec4(normalize(vN) * 0.5 + 0.5, 1.0);
+}`;
+
+let normalMaterialInstance = null;
+function normalMaterial() {
+  if (!normalMaterialInstance) {
+    normalMaterialInstance = new THREE.ShaderMaterial({
+      vertexShader: NORMAL_VERT,
+      fragmentShader: NORMAL_FRAG,
+      side: THREE.DoubleSide,
+    });
+  }
+  return normalMaterialInstance;
+}
+
+function depthMaterial(camera) {
+  return new THREE.ShaderMaterial({
+    vertexShader: DEPTH_VERT,
+    fragmentShader: DEPTH_FRAG,
+    uniforms: { nearF: { value: camera.near }, farF: { value: camera.far } },
+    side: THREE.DoubleSide,
+  });
+}
+
+/**
+ * Depth extent of the scene along the camera's view axis, padded so the
+ * nearest and farthest surfaces never clip to the ends of the ramp.
+ */
+function depthWindow(scene, camera) {
+  camera.updateMatrixWorld(true);
+  const inverse = camera.matrixWorldInverse.clone();
+  const point = new THREE.Vector3();
+  let near = Infinity;
+  let far = -Infinity;
+  scene.updateMatrixWorld(true);
+  scene.traverse((object) => {
+    if (!object.isMesh || object.userData.helper) return;
+    const geometry = object.geometry;
+    if (!geometry) return;
+    if (!geometry.boundingBox) geometry.computeBoundingBox();
+    const box = geometry.boundingBox;
+    if (!box) return;
+    for (let i = 0; i < 8; i += 1) {
+      point.set(
+        i & 1 ? box.max.x : box.min.x,
+        i & 2 ? box.max.y : box.min.y,
+        i & 4 ? box.max.z : box.min.z,
+      );
+      point.applyMatrix4(object.matrixWorld).applyMatrix4(inverse);
+      const depth = -point.z;
+      if (!Number.isFinite(depth)) continue;
+      if (depth < near) near = depth;
+      if (depth > far) far = depth;
+    }
+  });
+  if (!Number.isFinite(near) || !Number.isFinite(far) || far <= near) {
+    return { near: camera.near, far: Math.min(camera.far, camera.near + 50) };
+  }
+  const pad = Math.max(0.15, (far - near) * 0.08);
+  return { near: near - pad, far: far + pad };
+}
+
+/**
+ * Stable palette index → sRGB bytes, shared by the segmentation pass and its palette file.
+ *
+ * Computed with plain arithmetic instead of `THREE.Color.setHSL`, because three works in
+ * linear-sRGB and the renderer converts on output — the recorded value and the rendered
+ * pixel would otherwise disagree, making the palette useless for mask extraction.
+ */
+function segColor(index) {
+  const hue = (index * 0.61803398875 + 0.08) % 1;
+  const s = 0.75;
+  const l = 0.55;
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(((hue * 6) % 2) - 1));
+  const m = l - c / 2;
+  const sector = Math.floor(hue * 6) % 6;
+  const [r1, g1, b1] = [
+    [c, x, 0],
+    [x, c, 0],
+    [0, c, x],
+    [0, x, c],
+    [x, 0, c],
+    [c, 0, x],
+  ][sector];
+  return [Math.round((r1 + m) * 255), Math.round((g1 + m) * 255), Math.round((b1 + m) * 255)];
+}
+
+function segMaterialFor(index) {
+  const [r, g, b] = segColor(index);
+  // Declared as sRGB so the rendered pixel matches the recorded palette byte-for-byte.
+  const colour = new THREE.Color().setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
+  return new THREE.MeshBasicMaterial({ color: colour, side: THREE.DoubleSide });
+}
+
+function cannyFrom(imageData, width, height) {
+  const src = imageData.data;
+  const grey = new Float32Array(width * height);
+  for (let i = 0, p = 0; i < src.length; i += 4, p += 1) {
+    grey[p] = (src[i] * 0.299 + src[i + 1] * 0.587 + src[i + 2] * 0.114) / 255;
+  }
+  const out = new Uint8ClampedArray(width * height * 4);
+  const at = (x, y) => grey[Math.min(height - 1, Math.max(0, y)) * width + Math.min(width - 1, Math.max(0, x))];
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const tl = at(x - 1, y - 1);
+      const t = at(x, y - 1);
+      const tr = at(x + 1, y - 1);
+      const l = at(x - 1, y);
+      const r = at(x + 1, y);
+      const bl = at(x - 1, y + 1);
+      const b = at(x, y + 1);
+      const br = at(x + 1, y + 1);
+      const gx = -tl - 2 * l - bl + tr + 2 * r + br;
+      const gy = -tl - 2 * t - tr + bl + 2 * b + br;
+      const v = Math.sqrt(gx * gx + gy * gy) > 0.42 ? 0 : 255;
+      const i = (y * width + x) * 4;
+      out[i] = v;
+      out[i + 1] = v;
+      out[i + 2] = v;
+      out[i + 3] = 255;
+    }
+  }
+  return new ImageData(out, width, height);
+}
+
+function cameraObject(def) {
+  const cam = new THREE.PerspectiveCamera(def.fov, def.aspect, def.near, def.far);
+  cam.position.set(def.pos[0], def.pos[1], def.pos[2]);
+  cam.lookAt(new THREE.Vector3(def.target[0], def.target[1], def.target[2]));
+  cam.updateProjectionMatrix();
+  cam.updateMatrixWorld(true);
+  return cam;
+}
+
+/* Only scenery that must not appear in a reference pass; lights must stay visible. */
+function grab(renderer, scene, camera, width, height, hideInPass) {
+  const prevAspect = camera.aspect;
+  camera.aspect = width / height;
+  camera.updateProjectionMatrix();
+  const prevVisible = hideInPass.map((x) => x.visible);
+  hideInPass.forEach((x) => {
+    x.visible = false;
+  });
+  renderer.render(scene, camera);
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  canvas.getContext('2d').drawImage(renderer.domElement, 0, 0);
+  hideInPass.forEach((x, i) => {
+    x.visible = prevVisible[i];
+  });
+  camera.aspect = prevAspect;
+  camera.updateProjectionMatrix();
+  return canvas;
+}
+
+
+/* Brand glyph, drawn once at module scope and reused by the panel header. */
+function CubeGlyph(props) {
+  const size = (props && props.size) || 20;
+  const h = (...args) => React.createElement(...args);
+  return h(
+    'svg',
+    { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+      strokeWidth: 1.7, 'aria-hidden': true },
+    h('path', { d: 'M3 8.5 12 3.5l9 5v7l-9 5-9-5z', strokeLinejoin: 'round' }),
+    h('path', { d: 'M3 8.5 12 13.5l9-5M12 13.5v7', strokeLinejoin: 'round' }),
+    h('circle', { cx: 17.6, cy: 15.6, r: 2.6 }),
+  );
+}
+
+/* ---------------- styles ---------------- */
+
+/*
+ * Colour system taken from Blender's shipped default theme, whose values are published in
+ * `release/datafiles/userdef/userdef_default_theme.c`:
+ *   panel / viewport #3d3d3d, top bar #181818, widget #545454, text #e6e6e6,
+ *   dim text #838383, selection #4772b3, keyframe #bfbfbf, playhead #4772b3.
+ * Earlier palettes were blue-tinted dark greys with heavy contrast, which is what made the
+ * panel read as a web form instead of a production tool. Neutrals plus one saturated accent
+ * is the whole trick.
+ *
+ * The light variant shifts the same relationships upward rather than inventing a second look.
+ */
+const CSS = `
+.d3d{
+  --bg:#3d3d3d; --bg-header:#181818; --bg-panel:#3d3d3d; --bg-control:#545454;
+  --bg-control-hover:#5e5e5e; --bg-row:#3d3d3d; --bg-row-alt:#424242;
+  --bg-field:#1d1d1d; --bg-timeline:#303030; --bg-ruler:#282828;
+  --line:#4d4d4d; --line-strong:#606060;
+  --text:#e6e6e6; --text-dim:#a0a0a0; --text-faint:#838383;
+  --sel:#4772b3; --sel-hover:#5285c9; --accent:#f0a83a; --danger:#e60000;
+  --key:#bfbfbf; --curve:#4ec9b0;
+  display:flex;flex-direction:column;height:100%;overflow:hidden;
+  background:var(--bg);color:var(--text);user-select:none;
+  font:12px/1.4 "Inter","Segoe UI","Microsoft YaHei",system-ui,sans-serif;
+  -webkit-font-smoothing:antialiased;
+}
+.d3d *{box-sizing:border-box}
+@media (prefers-color-scheme: light){
+  .d3d{
+    --bg:#dbdbdb; --bg-header:#c4c4c4; --bg-panel:#dbdbdb; --bg-control:#c0c0c0;
+    --bg-control-hover:#b5b5b5; --bg-row:#dbdbdb; --bg-row-alt:#d3d3d3;
+    --bg-field:#ffffff; --bg-timeline:#d3d3d3; --bg-ruler:#c9c9c9;
+    --line:#b8b8b8; --line-strong:#999999;
+    --text:#1a1a1a; --text-dim:#5a5a5a; --text-faint:#777777;
+    --sel:#4772b3; --sel-hover:#5680c2; --accent:#a8620a; --danger:#c40000;
+    --key:#4a4a4a; --curve:#0f8f7a;
+  }
+}
+
+.d3d button,.d3d select,.d3d input{
+  font:inherit;color:var(--text);background:var(--bg-control);
+  border:1px solid var(--line);border-radius:3px;padding:3px 8px;
+}
+.d3d button{cursor:pointer;white-space:nowrap}
+.d3d button:hover{background:var(--bg-control-hover);border-color:var(--line-strong)}
+.d3d button:active{background:var(--sel)}
+.d3d button:disabled{opacity:.45;cursor:default}
+.d3d button.primary{background:var(--sel);border-color:var(--sel);color:#fff}
+.d3d button.primary:hover{background:var(--sel-hover)}
+.d3d button.tiny{padding:1px 6px;font-size:11px}
+.d3d input[type=text],.d3d input[type=number]{background:var(--bg-field);border-radius:3px}
+.d3d input:focus,.d3d select:focus{outline:1px solid var(--sel);outline-offset:-1px}
+
+/* ---------- header ---------- */
+.d3d .topbar{display:flex;align-items:center;gap:6px;height:34px;flex:0 0 34px;padding:0 8px;background:var(--bg-header);border-bottom:1px solid #000}
+.d3d .brand{display:flex;align-items:center;gap:5px;font-size:11px;font-weight:600;letter-spacing:.04em;color:var(--text-faint);padding-right:8px}
+.d3d .group{display:flex;align-items:center;gap:1px;padding:0 5px;border-left:1px solid #2a2a2a}
+.d3d .group:first-of-type{border-left:0}
+.d3d .group button{background:transparent;border-color:transparent;color:var(--text-dim);padding:3px 8px;border-radius:3px;font-size:11px}
+.d3d .group button:hover{background:var(--bg-control);color:var(--text)}
+.d3d .group button.on{background:var(--sel);color:#fff}
+.d3d .spacer{flex:1}
+
+/* ---------- body ---------- */
+.d3d .body{flex:1;display:flex;min-height:0}
+.d3d .col-left{width:210px;flex:0 0 auto;background:var(--bg-panel);border-right:0;display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.d3d .col-center{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;background:#1d1d1d}
+.d3d .col-right{width:248px;flex:0 0 auto;background:var(--bg-panel);border-left:0;overflow-y:auto;overflow-x:hidden;min-height:0}
+
+/* ---------- panel headers ---------- */
+.d3d .panel-head{display:flex;align-items:center;justify-content:space-between;height:24px;flex:0 0 24px;padding:0 8px;background:var(--bg-header);border-bottom:1px solid #000;font-size:10px;font-weight:600;letter-spacing:.05em;color:var(--text-faint)}
+.d3d .tree{flex:1;overflow:auto;padding:2px 0}
+.d3d .tree-title{display:flex;align-items:center;gap:5px;padding:4px 8px 2px;font-size:10px;font-weight:600;letter-spacing:.05em;color:var(--text-faint)}
+.d3d .rowitem{display:flex;align-items:center;gap:5px;height:22px;padding:0 8px 0 14px;cursor:pointer;white-space:nowrap;font-size:11px}
+.d3d .rowitem:hover{background:#4a4a4a}
+.d3d .rowitem.on{background:var(--sel);color:#fff}
+@media (prefers-color-scheme: light){ .d3d .rowitem:hover{background:#cdcdcd} .d3d .rowitem.on{background:var(--sel);color:#fff} }
+.d3d .rowitem span{flex:1;overflow:hidden;text-overflow:ellipsis}
+.d3d .rowitem em{font-style:normal;font-size:10px;color:var(--text-faint)}
+.d3d .rowitem.on em{color:#dbe6f5}
+.d3d .rowitem .dot{width:5px;height:5px;border-radius:50%;background:#6a6a6a;flex:0 0 5px}
+.d3d .rowitem.on .dot{background:#fff}
+.d3d .rail-foot{display:flex;gap:3px;padding:5px;border-top:1px solid #2a2a2a;background:var(--bg-header)}
+.d3d .rail-foot button{flex:1;font-size:10px;padding:3px 0}
+
+/* ---------- monitor ---------- */
+.d3d .monitor{flex:1;position:relative;min-height:0;background:#1d1d1d;overflow:hidden}
+.d3d .stagebox{position:absolute;inset:0}
+.d3d .stagebox canvas{display:block;width:100%;height:100%}
+.d3d .framebox{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);pointer-events:none}
+.d3d .hint{position:absolute;left:8px;bottom:6px;font-size:10px;color:#8a8a8a;pointer-events:none}
+.d3d .adoptbar{position:absolute;left:50%;transform:translateX(-50%);top:8px;display:flex;align-items:center;gap:8px;padding:4px 8px;border-radius:3px;background:var(--bg-header);border:1px solid #000;font-size:11px;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.5)}
+.d3d .adoptbar strong{color:var(--accent);font-weight:600}
+
+/* ---------- transport ---------- */
+.d3d .transport{display:flex;align-items:center;gap:8px;height:28px;flex:0 0 28px;padding:0 8px;background:var(--bg-header);border-top:1px solid #000;border-bottom:1px solid #000;font-size:11px}
+.d3d .transport .tc{font:600 12px/1 "Cascadia Mono",Consolas,ui-monospace,monospace;color:#e6e6e6;background:#0d0d0d;border:1px solid #333;border-radius:2px;padding:3px 7px;letter-spacing:.06em}
+.d3d .transport .tc small{color:#7a7a7a;font-weight:400;margin-left:3px}
+.d3d .transport .seg{display:flex;gap:1px}
+.d3d .transport .seg button{padding:3px 8px;font-size:11px}
+.d3d .respick{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--text-faint);white-space:nowrap}
+.d3d .respick select{padding:2px 4px;font-size:11px}
+
+/* ---------- timeline ---------- */
+.d3d .tl{flex:0 0 auto;display:flex;flex-direction:column;background:var(--bg-timeline);border-top:1px solid #000;min-height:172px;max-height:46%;overflow:hidden}
+.d3d .tl-head{display:flex;align-items:center;gap:6px;padding:3px 8px;background:var(--bg-header);border-bottom:1px solid #000;flex-wrap:nowrap;min-height:28px}
+.d3d .tl-transport{display:flex;align-items:center;gap:3px}
+.d3d .tl-transport button{padding:2px 8px;font-size:11px}
+.d3d .tl-clock{font:600 12px/1.35 "Cascadia Mono",Consolas,ui-monospace,monospace;color:#f0f0f0;margin-left:6px;letter-spacing:.05em;background:#0d0d0d;border:1px solid #3a3a3a;border-radius:2px;padding:2px 7px}
+.d3d .tl-clock em{font-style:normal;color:#7d7d7d;margin-left:5px;font-weight:400}
+.d3d .tl-field{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--text-faint);margin-left:10px}
+.d3d .tl-field input{width:52px;padding:2px 4px;font-size:11px}
+.d3d .tl-body{flex:1;min-height:0;display:flex;overflow:auto}
+.d3d .tl-labels{width:188px;flex:0 0 188px;background:var(--bg-timeline);border-right:1px solid #262626;position:sticky;left:0;z-index:2}
+.d3d .tl-label-head{height:22px;display:flex;align-items:center;padding:0 8px;font-size:10px;letter-spacing:.05em;color:var(--text-faint);background:var(--bg-ruler);border-bottom:1px solid #262626}
+.d3d .tl-groupname{height:18px;display:flex;align-items:center;gap:5px;padding:0 8px;font-size:10px;font-weight:600;color:var(--text-dim);background:#383838;border-bottom:1px solid #2b2b2b;white-space:nowrap;overflow:hidden}
+@media (prefers-color-scheme: light){ .d3d .tl-groupname{background:#cfcfcf;border-bottom-color:#bcbcbc} }
+.d3d .tl-rowlabel{height:22px;display:flex;align-items:center;gap:5px;padding:0 8px 0 10px;font-size:11px;cursor:pointer;color:var(--text-dim);white-space:nowrap;overflow:hidden}
+/* A colour chip per channel, as Blender colours its animated property rows. */
+.d3d .tl-rowlabel .rowbar{flex:0 0 3px;height:12px;border-radius:1px;background:#6f6f6f}
+.d3d .tl-rowlabel .rowbar.pos{background:#c8a44a}
+.d3d .tl-rowlabel .rowbar.rot{background:#6f9bd1}
+.d3d .tl-rowlabel .rowbar.scale{background:#7fb54a}
+.d3d .tl-rowlabel .rowbar.opacity{background:#b07ad1}
+.d3d .tl-rowlabel .rowbar.tone{background:#c47a7a}
+.d3d .tl-rowlabel .rowbar.fov{background:#5fb3b3}
+.d3d .tl-rowlabel .rowbar.target{background:#c8a44a}
+.d3d .tl-rowlabel .rowbar.light{background:#d1b45f}
+.d3d .tl-rowlabel .rn{flex:1;overflow:hidden;text-overflow:ellipsis}
+.d3d .tl-rowlabel:hover{background:#454545;color:var(--text)}
+@media (prefers-color-scheme: light){ .d3d .tl-rowlabel:hover{background:#c9c9c9;color:var(--text)} }
+.d3d .tl-rowlabel.on{background:var(--sel);color:#fff}
+.d3d .tl-rowlabel.on em{color:#dbe6f5}
+.d3d .tl-rowlabel em{font-style:normal;font-size:10px;color:var(--text-faint)}
+.d3d .tl-lanes{flex:1;position:relative;min-width:0;cursor:ew-resize}
+.d3d .tl-ruler{height:22px;position:relative;background:var(--bg-ruler);border-bottom:1px solid #262626;cursor:ew-resize;overflow:hidden}
+.d3d .tl-tick{position:absolute;top:0;height:6px;border-left:1px solid #565656}
+.d3d .tl-tick.major{height:100%;border-left-color:#7a7a7a}
+.d3d .tl-tick em{position:absolute;left:3px;top:4px;font:10px/1 "Cascadia Mono",Consolas,ui-monospace,monospace;color:#9a9a9a;white-space:nowrap;letter-spacing:.02em}
+.d3d .tl-lane{height:22px;position:relative;border-bottom:1px solid rgba(0,0,0,.22)}
+.d3d .tl-lane:nth-child(odd){background:rgba(255,255,255,.022)}
+.d3d .tl-track{position:absolute;left:8px;right:8px;top:0;bottom:0}
+.d3d .tl-key{position:absolute;top:50%;width:9px;height:9px;margin:-5px 0 0 -4.5px;background:var(--key);border:1px solid #1a1a1a;cursor:pointer;border-radius:1px}
+.d3d .tl-key:hover{background:#fff}
+.d3d .tl-key.sel{background:var(--accent);border-color:#fff}
+.d3d .tl-key.e-in{background:#6f9bd1}
+.d3d .tl-key.e-out{background:#b9b9b9}
+.d3d .tl-key.e-inout{background:var(--accent)}
+.d3d .tl-key.e-linear{background:#8f8f8f}
+/* Full-height playhead layer; its inset matches the ruler's and lanes' 8px padding. */
+.d3d .tl-playlayer{position:absolute;left:8px;right:8px;top:0;bottom:0;pointer-events:none;z-index:6}
+/*
+ * Current-time indicator, drawn the way an editor does it: a solid bar wide enough to read
+ * at a glance, a squared-off head, and its own timecode label so the exact frame is visible
+ * without looking away to the transport.
+ */
+.d3d .tl-playhead{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:#4d9bf5;pointer-events:none;box-shadow:0 0 0 .5px rgba(0,0,0,.55)}
+.d3d .tl-playhead::before{content:'';position:absolute;top:0;left:50%;transform:translateX(-50%);width:0;height:0;border-style:solid;border-width:5px 5px 0 5px;border-color:#4d9bf5 transparent transparent transparent}
+.d3d .tl-playhead b{position:absolute;top:5px;left:50%;transform:translateX(-50%);background:#4d9bf5;color:#06121f;font:600 9px/1 "Cascadia Mono",Consolas,ui-monospace,monospace;padding:2px 4px;border-radius:2px;white-space:nowrap;letter-spacing:.02em}
+/* Near either end the label would hang outside the lane column, so it is pinned inside. */
+.d3d .tl-playhead b.at-start{left:0;transform:translateX(0)}
+.d3d .tl-playhead b.at-end{left:auto;right:0;transform:translateX(0)}
+.d3d .tl-menu{position:fixed;z-index:70;display:flex;flex-direction:column;min-width:150px;padding:3px;border:1px solid #000;border-radius:3px;background:#282828;box-shadow:0 6px 20px rgba(0,0,0,.6)}
+.d3d .tl-menu .menu-label{padding:3px 8px 2px;font-size:10px;letter-spacing:.05em;color:#7a7a7a}
+.d3d .tl-menu button{justify-content:flex-start;text-align:left;border:0;background:transparent;padding:4px 8px;border-radius:2px;font-size:11px}
+.d3d .tl-menu button:hover{background:var(--sel);color:#fff}
+.d3d .tl-menu button.danger{color:#ff7676}
+.d3d .tl-empty{padding:12px 10px;font-size:11px;line-height:1.6;color:var(--text-faint)}
+
+/* ---------- inspector ---------- */
+.d3d .insp section{padding:6px 8px;border-bottom:1px solid #2f2f2f}
+.d3d .insp h3{margin:0 0 5px;font-size:10px;font-weight:600;letter-spacing:.05em;color:var(--text-faint);display:flex;align-items:center;gap:4px}
+.d3d .field{display:flex;align-items:center;gap:5px;margin-bottom:3px;min-width:0}
+.d3d .field>label{width:54px;flex:0 0 54px;font-size:11px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.d3d .field>input,.d3d .field>select{width:100%;min-width:0;padding:2px 4px;font-size:11px}
+.d3d .field>button{flex:0 0 auto}
+.d3d .triple{display:flex;gap:2px;width:100%;min-width:0}
+.d3d .triple input{width:100%;min-width:0;padding:2px 3px 2px 14px;text-align:right;font-size:11px}
+/* Axis letter lives inside the field as a fixed prefix, as in every DCC. */
+.d3d .axis-field{position:relative;flex:1;min-width:0;display:block}
+.d3d .axis-field>i{position:absolute;left:4px;top:50%;transform:translateY(-50%);font-style:normal;font-size:9px;font-weight:600;pointer-events:none;color:var(--text-faint);z-index:1}
+.d3d .ax-x>i{color:#e05a5a}
+.d3d .ax-y>i{color:#7fb54a}
+.d3d .ax-z>i{color:#4a8ad4}
+
+/* Vertical per-axis rows, the way Blender lays out a vector. */
+.d3d .vec-field{margin-bottom:6px}
+.d3d .vec-row{display:flex;align-items:center;gap:6px;min-width:0;margin-bottom:1px}
+.d3d .vec-axis{width:56px;flex:0 0 56px;display:flex;align-items:baseline;gap:3px;font-size:11px;overflow:hidden;white-space:nowrap}
+.d3d .vec-axis b{font-weight:500;color:var(--text-dim);font-size:11px;overflow:hidden;text-overflow:ellipsis}
+.d3d .vec-axis i{font-style:normal;font-size:10px;font-weight:600;color:var(--text-faint)}
+.d3d .vec-axis.ax-x i{color:#e05a5a}
+.d3d .vec-axis.ax-y i{color:#7fb54a}
+.d3d .vec-axis.ax-z i{color:#4a8ad4}
+.d3d .vec-row>input{width:100%;min-width:0;text-align:right;font-size:11px;padding:2px 5px}
+.d3d .empty{padding:12px 8px;color:var(--text-faint);font-size:11px;line-height:1.6}
+.d3d .note{margin:5px 0 0;font-size:10px;line-height:1.5;color:var(--text-faint)}
+.d3d .addrow{display:flex;flex-wrap:wrap;gap:3px;margin-top:5px}
+
+/* ---------- shots ---------- */
+.d3d .shots{display:flex;gap:5px;align-items:flex-end;padding:4px 8px;background:var(--bg-header);border-top:1px solid #000;overflow-x:auto}
+.d3d .shots figure{margin:0;cursor:pointer;text-align:center}
+.d3d .shots img{width:54px;height:auto;display:block;border:1px solid #000;background:#1d1d1d}
+.d3d .shots figcaption{font-size:9px;color:var(--text-faint);margin-top:1px}
+.d3d .shotpath{display:flex;align-items:center;gap:4px;margin-left:auto;font-size:10px;max-width:40%}
+.d3d .shotpath code{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-faint)}
+.d3d .lightbox{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.85);display:flex;align-items:center;justify-content:center;cursor:zoom-out}
+.d3d .lightbox img{max-width:92vw;max-height:92vh}
+.d3d .rename{width:100%;padding:1px 3px;font:inherit}
+
+/* Shown in the main panel while the real work happens in the detached window. */
+.d3d .detached-note{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:32px;text-align:center;background:var(--bg);color:var(--text)}
+.d3d .detached-note strong{font-size:14px;font-weight:600}
+.d3d .detached-note p{margin:0;max-width:520px;font-size:12px;line-height:1.7;color:var(--text-dim)}
+.d3d .detached-note .addrow{justify-content:center;margin-top:10px}
+
+/* ---------- splitters ---------- */
+/*
+ * Every region can be resized by dragging its edge. The hit area is 7px wide but visually a
+ * 1px line, so the divider stays quiet while remaining easy to grab.
+ */
+.d3d .splitter{flex:0 0 5px;position:relative;background:transparent;z-index:5;touch-action:none}
+.d3d .splitter::after{content:'';position:absolute;background:var(--line);transition:background .12s}
+.d3d .splitter.v{cursor:col-resize}
+.d3d .splitter.v::after{top:0;bottom:0;left:2px;width:1px}
+.d3d .splitter.h{cursor:row-resize;flex:0 0 5px}
+.d3d .splitter.h::after{left:0;right:0;top:2px;height:1px}
+.d3d .splitter:hover::after,.d3d .splitter.on::after{background:var(--sel);box-shadow:0 0 0 .5px var(--sel)}
+.d3d .splitter.v::before,.d3d .splitter.h::before{content:'';position:absolute;inset:-3px}
+.d3d .splitter.v{cursor:col-resize}
+.d3d .splitter.h{cursor:row-resize}
+.d3d ::-webkit-scrollbar{width:10px;height:10px}
+.d3d ::-webkit-scrollbar-thumb{background:#5a5a5a;border-radius:5px}
+.d3d ::-webkit-scrollbar-thumb:hover{background:#6e6e6e}
+.d3d ::-webkit-scrollbar-track{background:transparent}
+`;
+
+/*
+ * Panel sizes, persisted like the scene so a working layout survives a reload.
+ * Values are pixel sizes for the side columns and a pixel height for the timeline.
+ */
+const LAYOUT_KEY = 'dsh-3d-director/layout/v1';
+const LAYOUT_DEFAULT = { left: 210, right: 248, timeline: 172 };
+
+function loadLayout() {
+  try {
+    const raw = window.localStorage.getItem(LAYOUT_KEY);
+    if (!raw) return { ...LAYOUT_DEFAULT };
+    const parsed = JSON.parse(raw);
+    return {
+      left: Number.isFinite(parsed.left) ? parsed.left : LAYOUT_DEFAULT.left,
+      right: Number.isFinite(parsed.right) ? parsed.right : LAYOUT_DEFAULT.right,
+      timeline: Number.isFinite(parsed.timeline) ? parsed.timeline : LAYOUT_DEFAULT.timeline,
+    };
+  } catch {
+    return { ...LAYOUT_DEFAULT };
+  }
+}
+
+function persistLayout(layout) {
+  try {
+    window.localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout));
+  } catch {
+    /* a full or blocked storage must not break resizing */
+  }
+}
+
+/*
+ * Detached mode.
+ *
+ * The panel is opened in a real operating-system window by a small Electron app this plugin
+ * launches itself — the same technique dsh-pet uses, because DSH exposes no window API and the
+ * Electron Chromium here does not implement Document Picture-in-Picture (verified absent in
+ * both headed and headless). The panel only remembers whether such a window is open, so it can
+ * show instructions and forward a "focus" command when the sidebar icon is clicked again.
+ */
+const DETACHED_KEY = 'dsh-3d-director/detached/v1';
+
+function loadDetached() {
+  try {
+    return window.localStorage.getItem(DETACHED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function persistDetached(value) {
+  try {
+    window.localStorage.setItem(DETACHED_KEY, value ? '1' : '0');
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Letterbox a shot into an arbitrary box, keeping the export aspect exact. */
+function fitShot(hostW, hostH, aspect) {
+  if (!hostW || !hostH) return null;
+  if (hostW / hostH > aspect) return { width: Math.round(hostH * aspect), height: hostH };
+  return { width: hostW, height: Math.round(hostW / aspect) };
+}
+
+/**
+ * A drag handle sitting between two regions.
+ *
+ * `axis` picks the direction; `invert` maps a drag back onto the leading region's size, since
+ * dragging the right column's handle left must make that column WIDER.
+ */
+function Splitter({ h, React, axis, invert, value, min, max, onResize }) {
+  const [active, setActive] = React.useState(false);
+
+  const start = (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    setActive(true);
+    const startPos = axis === 'x' ? event.clientX : event.clientY;
+    const startValue = value;
+    // Measure the container so the clamp adapts to the current window size.
+    const host = event.currentTarget.parentElement;
+    const hostSize = host ? (axis === 'x' ? host.clientWidth : host.clientHeight) : 0;
+
+    const move = (e) => {
+      const now = axis === 'x' ? e.clientX : e.clientY;
+      const delta = (now - startPos) * (invert ? -1 : 1);
+      let next = startValue + delta;
+      // Leave room for the other regions: never take more than 70% of the row.
+      const ceiling = Math.max(min, Math.min(max, hostSize ? hostSize * 0.7 : max));
+      next = Math.max(min, Math.min(ceiling, next));
+      onResize(Math.round(next));
+    };
+    const up = () => {
+      setActive(false);
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+
+  return h('div', {
+    className: `splitter ${axis === 'x' ? 'v' : 'h'}${active ? ' on' : ''}`,
+    onPointerDown: start,
+    role: 'separator',
+    'aria-orientation': axis === 'x' ? 'vertical' : 'horizontal',
+    title: axis === 'x' ? '拖动调整宽度' : '拖动调整高度',
+  });
+}
+
+function NumberInputRename({ initial, onDone }) {  const [text, setText] = React.useState(initial);
+  const finish = (value) => onDone(String(value || '').trim());
+  return h('input', {
+    className: 'rename',
+    autoFocus: true,
+    value: text,
+    onChange: (event) => setText(event.target.value),
+    onBlur: () => finish(text),
+    onKeyDown: (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        finish(text);
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        onDone(null);
+      }
+    },
+    onClick: (event) => event.stopPropagation(),
+  });
+}
+
+/* ---------------- panel ---------------- */
+
+/*
+ * A controlled numeric field that keeps a draft string while the user types, so "-", "0."
+ * and an empty box are not overwritten on every keystroke. Parsing happens on blur/Enter.
+ */
+function NumberInput({ value, step, axis, onCommit }) {
+  const [draft, setDraft] = React.useState(String(value));
+  const [editing, setEditing] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!editing) setDraft(String(value));
+  }, [value, editing]);
+
+  const commit = () => {
+    setEditing(false);
+    const parsed = Number(draft);
+    if (draft.trim() === '' || !Number.isFinite(parsed)) {
+      setDraft(String(value));
+      return;
+    }
+    if (parsed !== value) onCommit(parsed);
+  };
+
+  return h('input', {
+    type: 'text',
+    inputMode: 'decimal',
+    step,
+    'aria-label': axis,
+    placeholder: axis || undefined,
+    value: draft,
+    onFocus: () => setEditing(true),
+    onChange: (event) => setDraft(event.target.value),
+    onBlur: commit,
+    onKeyDown: (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        commit();
+        event.currentTarget.blur();
+      } else if (event.key === 'Escape') {
+        setDraft(String(value));
+        setEditing(false);
+        event.currentTarget.blur();
+      }
+    },
+  });
+}
+
+function Director() {
+  const [scene, setScene] = React.useState(() => loadScene() || seedScene());
+  const [selected, setSelected] = React.useState(null);
+  const [view, setView] = React.useState('free');
+  const [showFrame, setShowFrame] = React.useState(true);
+  const [status, setStatus] = React.useState({ text: '', bad: false });
+  const [busy, setBusy] = React.useState('');
+  const [gizmoMode, setGizmoMode] = React.useState('translate');
+  const [time, setTime] = React.useState(0);
+  const [playing, setPlaying] = React.useState(false);
+  const [showTimeline, setShowTimeline] = React.useState(true);
+  // Detached mode renders the same panel into a floating window instead of the main column.
+  const [detached, setDetached] = React.useState(() => loadDetached());
+  // Region sizes are user-owned state so every panel can be resized by dragging its edge.
+  const [layout, setLayout] = React.useState(() => loadLayout());
+  const [layoutHeight, setLayoutHeight] = React.useState(900);
+
+  React.useEffect(() => {
+    const timer = window.setTimeout(() => persistLayout(layout), 250);
+    return () => window.clearTimeout(timer);
+  }, [layout]);
+
+  React.useEffect(() => {
+    const measure = () => setLayoutHeight(window.innerHeight || 900);
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, []);
+
+  const resizePart = (part) => (value) => setLayout((current) => ({ ...current, [part]: value }));
+
+  React.useEffect(() => {
+    persistDetached(detached);
+  }, [detached]);
+
+  /*
+   * Detach / restore.
+   *
+   * "Detach" opens a real OS window: the host launches a small Electron app of its own, the
+   * same technique dsh-pet uses, because DSH exposes no window API. The main panel then shows
+   * a placeholder telling the user the window is elsewhere, and clicking the sidebar icon
+   * brings that window forward instead of opening a second one.
+   */
+  const [detachBusy, setDetachBusy] = React.useState(false);
+
+  const callPopout = async (action) => {
+    const res = await fetch(POPOUT_ROUTE, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action }),
+    });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok || payload.error) throw new Error(payload.error || `HTTP ${res.status}`);
+    return payload;
+  };
+
+  const openDetached = async () => {
+    setDetachBusy(true);
+    try {
+      const result = await callPopout('open');
+      setDetached(true);
+      setStatus({
+        text: result.already ? '独立窗口已在运行，已为你聚焦' : '已弹出为独立窗口',
+        bad: false,
+      });
+    } catch (error) {
+      setStatus({ text: `弹出失败：${(error && error.message) || error}`, bad: true });
+    } finally {
+      setDetachBusy(false);
+    }
+  };
+
+  const closeDetached = async () => {
+    setDetachBusy(true);
+    try {
+      await callPopout('close');
+      setDetached(false);
+      setStatus({ text: '已收回主面板', bad: false });
+    } catch (error) {
+      setStatus({ text: `收回失败：${(error && error.message) || error}`, bad: true });
+    } finally {
+      setDetachBusy(false);
+    }
+  };
+
+  /*
+   * Re-selecting the sidebar entry while detached should focus the window, not open another.
+   * The host remounts this panel on every selection, so a mount with detached already true is
+   * exactly that gesture.
+   */
+  React.useEffect(() => {
+    if (!detached) return undefined;
+    let alive = true;
+    callPopout('open')
+      .then((result) => {
+        if (!alive) return;
+        setStatus({ text: result.already ? '独立窗口已在前台' : '已弹出为独立窗口', bad: false });
+      })
+      .catch(() => {
+        /* the window may have been closed by its own controls; stay quiet here */
+      });
+    return () => {
+      alive = false;
+    };
+    // Only on mount: this effect exists to raise an already-detached window.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /*
+   * Clicking the sidebar icon while detached must bring the window forward instead of opening
+   * another copy. That is handled by the mount effect above.
+   */
+  const raiseFloat = () => {};
+  void raiseFloat;
+
+  const [fatal, setFatal] = React.useState('');
+  // Refs filled by the renderer effect are not reactive; this flag makes the free-view
+  // notice appear on first paint instead of only after some later state change.
+  const [viewerReady, setViewerReady] = React.useState(false);
+  const [resolution, setResolution] = React.useState(1024);
+  const [shots, setShots] = React.useState([]);
+  const [lastDir, setLastDir] = React.useState('');
+  const [preview, setPreview] = React.useState(null);
+  const [renaming, setRenaming] = React.useState(null);
+
+  const boxRef = React.useRef(null);
+  const rendererRef = React.useRef(null);
+  const sceneRef = React.useRef(null);
+  const freeCamRef = React.useRef(null);
+  const controlsRef = React.useRef(null);
+  const objectsRef = React.useRef(new Map());
+  const helpersRef = React.useRef([]);
+  const dragRef = React.useRef(null);
+  const pathRef = React.useRef(null);
+  const exportingRef = React.useRef(false);
+  const gizmoRef = React.useRef(null);
+  const viewRef = React.useRef(view);
+  const stateRef = React.useRef(scene);
+  // Pointer handlers run outside render, so the playhead time is mirrored into a ref.
+  const timeRef = React.useRef(time);
+
+  viewRef.current = view;
+  stateRef.current = scene;
+  timeRef.current = time;
+
+  /* Autosave, debounced so dragging does not write on every pointer move. */
+  React.useEffect(() => {
+    if (!scene) return undefined;
+    const timer = window.setTimeout(() => persistScene(scene), 400);
+    return () => window.clearTimeout(timer);
+  }, [scene]);
+
+  /*
+   * Single-level undo. Blocking edits (add / delete / posing) push a snapshot;
+   * continuous drags are committed once, on pointer release, by commitDrag().
+   */
+  const undoRef = React.useRef([]);
+  const pushUndo = (snapshot) => {
+    undoRef.current.push(snapshot);
+    if (undoRef.current.length > 40) undoRef.current.shift();
+  };
+  const undo = () => {
+    const previous = undoRef.current.pop();
+    if (!previous) {
+      setStatus({ text: '没有可撤销的操作。', bad: false });
+      return;
+    }
+    setScene(previous);
+    setStatus({ text: '已撤销。', bad: false });
+  };
+
+  /* Edits record the pre-change scene so undo can restore it exactly. */
+  const edit = (mutate) =>
+    setScene((current) => {
+      pushUndo(current);
+      return mutate(current);
+    });
+
+  React.useEffect(() => {
+    const onKey = (event) => {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'z') return;
+      const target = event.target;
+      const typing = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
+      if (typing) return;
+      event.preventDefault();
+      undo();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [undo]);
+
+  const activeCamera = scene.cameras.find((c) => c.id === scene.activeCamera) || scene.cameras[0] || null;
+
+  /* Playback: one requestAnimationFrame loop drives the playhead from the clock. */
+  React.useEffect(() => {
+    if (!playing) return undefined;
+    const duration = scene.duration || 5;
+    let raf = 0;
+    let last = performance.now();
+    const tick = (now) => {
+      const dt = (now - last) / 1000;
+      last = now;
+      setTime((current) => {
+        const next = current + dt;
+        if (next >= duration) {
+          setPlaying(false);
+          return duration;
+        }
+        return next;
+      });
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [playing, scene.duration]);
+
+  const camFor = () => {
+    const s = stateRef.current;
+    const def = s.cameras.find((c) => c.id === s.activeCamera) || s.cameras[0];
+    return viewRef.current === 'cam' && def ? cameraObject(def) : freeCamRef.current;
+  };
+
+  /* three.js lifecycle */
+  React.useEffect(() => {
+    const host = boxRef.current;
+    if (!host) return undefined;
+
+    let renderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+    } catch (error) {
+      setFatal(`当前浏览器无法创建 WebGL 上下文：${(error && error.message) || error}`);
+      return undefined;
+    }
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.domElement.style.width = '100%';
+    renderer.domElement.style.height = '100%';
+    host.appendChild(renderer.domElement);
+    rendererRef.current = renderer;
+
+    const sc = new THREE.Scene();
+    /*
+     * The stage follows the system theme like the rest of the panel: a light page with a dark
+     * viewport reads as a rendering artefact rather than a deliberate dark room.
+     */
+    const dark = !(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
+    const palette = dark
+      ? { bg: 0x0e151d, grid: 0x3d5568, gridSoft: 0x27333f, ground: 0x1b2836 }
+      : { bg: 0xd8dfe8, grid: 0xa9b6c6, gridSoft: 0xc2ccd8, ground: 0xccd5e0 };
+    sc.background = new THREE.Color(palette.bg);
+    sceneRef.current = sc;
+
+    const grid = new THREE.GridHelper(40, 40, palette.grid, palette.gridSoft);
+    grid.position.y = 0.002;
+    sc.add(grid);
+
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(60, 60),
+      new THREE.MeshStandardMaterial({ color: palette.ground, roughness: 1, metalness: 0 }),
+    );
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.y = -0.002;
+    sc.add(ground);
+
+    const ambient = new THREE.AmbientLight(0xffffff, 1.3);
+    sc.add(ambient);
+    const key = new THREE.DirectionalLight(0xffffff, 2.6);
+    key.position.set(6, 9, 5);
+    sc.add(key);
+    const fill = new THREE.DirectionalLight(0x9dc4ff, 0.9);
+    fill.position.set(-7, 4, -6);
+    sc.add(fill);
+    sc.userData.key = key;
+    sc.userData.palette = palette;
+    /*
+     * Only the grid and ground are hidden for a pass. An earlier version hid every entry
+     * here, which included the lights and rendered every export pitch black.
+     */
+    helpersRef.current = [grid, ground];
+    [grid, ground].forEach((helper) => {
+      helper.userData.helper = true;
+    });
+
+    const cam = new THREE.PerspectiveCamera(50, 1, 0.1, 500);
+    /*
+     * Start far enough back that the scene AND the shot camera standing beside it are both
+     * inside the frame; from a closer default the camera indicator sits off-screen and the
+     * user has no way to see or reason about where their shot camera is.
+     */
+    cam.position.set(9.5, 6.2, 11);
+    freeCamRef.current = cam;
+
+    const controls = new OrbitControls(cam, renderer.domElement);
+    controls.target.set(0.7, 1, 0);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.maxPolarAngle = Math.PI / 2 - 0.03;
+    controlsRef.current = controls;
+
+    let raf = 0;
+    /*
+     * One owner for the drawing-buffer size.
+     *
+     * The canvas used to be resized from both a ResizeObserver and the animation loop. During
+     * a splitter drag both fired every frame with slightly different values, and each
+     * setSize() reallocates and clears the buffer — that double resize is what made the
+     * viewport flash. Sizing now happens here, once per frame, and only when the rounded
+     * dimensions actually differ.
+     */
+    const sized = { w: 0, h: 0 };
+    const applySize = (w, hgt) => {
+      if (sized.w === w && sized.h === hgt) return;
+      sized.w = w;
+      sized.h = hgt;
+      renderer.setSize(w, hgt, false);
+      cam.aspect = w / hgt;
+      cam.updateProjectionMatrix();
+    };
+
+    const loop = () => {
+      raf = requestAnimationFrame(loop);
+      controls.update();
+      // Skip frames while an export is swapping materials on this same scene.
+      if (exportingRef.current) return;
+
+      const rect = host.getBoundingClientRect();
+      const w = Math.max(1, Math.floor(rect.width));
+      const hgt = Math.max(1, Math.floor(rect.height));
+      applySize(w, hgt);
+
+      const s = stateRef.current;
+      const def = s.cameras.find((c) => c.id === s.activeCamera) || s.cameras[0];
+      const camView = viewRef.current === 'cam' && def;
+
+      if (camView) {
+        /*
+         * Letterbox the shot instead of stretching it: the frame must occupy exactly the
+         * aspect the export will have, so what the user composes is what gets rendered.
+         */
+        const shotAspect = def.aspect || 1.7778;
+        const viewAspect = w / hgt;
+        let vw = w;
+        let vh = hgt;
+        if (viewAspect > shotAspect) {
+          vw = Math.round(hgt * shotAspect);
+          vh = hgt;
+        } else {
+          vw = w;
+          vh = Math.round(w / shotAspect);
+        }
+        const vx = Math.round((w - vw) / 2);
+        const vy = Math.round((hgt - vh) / 2);
+
+        // Clear the whole canvas first: the letterbox bars must not keep an older frame,
+        // which happens as soon as the aspect changes and the drawn rect shrinks.
+        const bar = sc.userData.palette ? sc.userData.palette.bg : 0x0e151d;
+        renderer.setScissorTest(false);
+        renderer.setViewport(0, 0, w, hgt);
+        renderer.setClearColor(bar, 1);
+        renderer.clear();
+
+        renderer.setScissorTest(true);
+        renderer.setViewport(vx, vy, vw, vh);
+        renderer.setScissor(vx, vy, vw, vh);
+        renderer.setClearColor(bar, 1);
+        renderer.clear();
+        renderer.render(sc, cameraObject({ ...def, aspect: shotAspect }));
+        renderer.setScissorTest(false);
+        renderer.setViewport(0, 0, w, hgt);
+      } else {
+        renderer.setViewport(0, 0, w, hgt);
+        renderer.render(sc, freeCamRef.current);
+      }
+    };
+
+    /*
+     * The observer no longer resizes anything — the loop owns that. It only records that a
+     * change happened, so the next frame repaints even if the tab was throttled.
+     */
+    let pending = true;
+    const ro = new ResizeObserver(() => {
+      pending = true;
+    });
+    ro.observe(host);
+    void pending;
+    loop();
+    setViewerReady(true);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+      controls.dispose();
+      disposeTree(sc);
+      renderer.dispose();
+      renderer.domElement.remove();
+      rendererRef.current = null;
+      sceneRef.current = null;
+    };
+  }, []);
+
+  /*
+   * Object graph sync.
+   *
+   * Meshes are updated in place whenever their id survives, because the gizmo holds a live
+   * reference to the mesh it is dragging: rebuilding on every transform made the handle
+   * fight a detached object and the transform snapped back. A rebuild is reserved for the
+   * shape-defining properties (kind, pose, tone), which cannot be applied incrementally.
+   */
+  const shapeKeyRef = React.useRef(new Map());
+  React.useEffect(() => {
+    const sc = sceneRef.current;
+    if (!sc) return;
+
+    /*
+     * Animation is applied here, at the single point where scene data becomes meshes. Each
+     * object's static values are its pose when the property has no track, so a scene without
+     * animation renders exactly as authored.
+     */
+    const animated = scene.objects.map((o) => {
+      const sampled = sampleObjectTracks(scene, 'object', o.id, time);
+      return Object.keys(sampled).length ? { ...o, ...sampled } : o;
+    });
+
+    const seen = new Set();
+    for (const o of animated) {
+      seen.add(o.id);
+      const shapeKey = `${o.kind}|${o.pose || ''}|${o.tone}`;
+      const existing = objectsRef.current.get(o.id);
+      const needsRebuild = !existing || shapeKeyRef.current.get(o.id) !== shapeKey;
+
+      if (needsRebuild) {
+        if (existing) {
+          sc.remove(existing);
+          disposeTree(existing);
+        }
+        const mesh = buildObject(o);
+        sc.add(mesh);
+        objectsRef.current.set(o.id, mesh);
+        shapeKeyRef.current.set(o.id, shapeKey);
+        continue;
+      }
+
+      const [sx, sy, sz] = objectScale(o);
+      existing.position.set(o.pos[0], o.pos[1], o.pos[2]);
+      existing.rotation.set((o.rot[0] || 0) * RAD, (o.rot[1] || 0) * RAD, (o.rot[2] || 0) * RAD);
+      existing.scale.set(sx, sy, sz);
+      // Opacity and tone are animation properties too, so they are applied every frame.
+      const opacity = typeof o.opacity === 'number' ? o.opacity : 1;
+      existing.traverse((child) => {
+        if (!child.isMesh) return;
+        const mat = child.material;
+        if (!mat) return;
+        if (mat.opacity !== opacity) {
+          mat.opacity = opacity;
+          mat.transparent = opacity < 1;
+          mat.needsUpdate = true;
+        }
+      });
+      // Trimmed depth/seg passes read this; keep it true even without a rebuild.
+      existing.userData.id = o.id;
+    }
+
+    for (const [id, mesh] of [...objectsRef.current]) {
+      if (seen.has(id)) continue;
+      sc.remove(mesh);
+      disposeTree(mesh);
+      objectsRef.current.delete(id);
+      shapeKeyRef.current.delete(id);
+    }
+
+    const light = sc.userData.key;
+    if (light) {
+      const lightAnim = sampleObjectTracks(scene, 'light', 'light', time);
+      const azimuth = lightAnim.light ? lightAnim.light[0] : scene.light.azimuth;
+      const el = (scene.light.elevation * Math.PI) / 180;
+      const az = (azimuth * Math.PI) / 180;
+      light.position.set(Math.cos(el) * Math.sin(az) * 12, Math.sin(el) * 12, Math.cos(el) * Math.cos(az) * 12);
+      light.intensity = scene.light.intensity;
+    }
+  }, [scene.objects, scene.light, scene.tracks, time, fatal]);
+
+  /*
+   * Camera visualisation. Without it the free view cannot show where a shot camera sits or
+   * where its recorded keyframes go, which makes authoring a camera move guesswork.
+   *
+   * It is hidden outright in the camera view: standing at the shot position, the marker and
+   * its cone render into the frame and would leak into what the user is composing.
+   */
+  React.useEffect(() => {
+    const sc = sceneRef.current;
+    if (!sc) return;
+
+    const group = new THREE.Group();
+    group.userData.helper = true;
+    // Standing inside a shot, the markers have no navigational value — only occlusion.
+    group.visible = view !== 'cam';
+    sc.add(group);
+
+    for (const def of scene.cameras) {
+      const isActive = def.id === scene.activeCamera;
+      const tint = isActive ? 0x3b82f6 : 0x6b7c8f;
+      const origin = new THREE.Vector3(def.pos[0], def.pos[1], def.pos[2]);
+      const aim = new THREE.Vector3(def.target[0], def.target[1], def.target[2]);
+      const forward = aim.clone().sub(origin);
+      if (forward.lengthSq() < 1e-6) forward.set(0, 0, -1);
+      forward.normalize();
+
+      /*
+       * A fixed-size symbol rather than a CameraHelper: the helper draws the shot's real
+       * frustum, which becomes enormous whenever the camera sits close to the viewer.
+       */
+      const body = new THREE.Mesh(
+        new THREE.BoxGeometry(0.34, 0.24, 0.42),
+        new THREE.MeshBasicMaterial({ color: tint, transparent: true, opacity: 0.55 }),
+      );
+      body.position.copy(origin);
+      body.lookAt(aim);
+      body.userData.helper = true;
+      group.add(body);
+
+      const slant = 0.62;
+      const halfW = 0.24 * Math.tan(((def.fov || 40) * Math.PI) / 360);
+      const tip = origin.clone().addScaledVector(forward, slant);
+      const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0));
+      if (right.lengthSq() < 1e-6) right.set(1, 0, 0);
+      right.normalize();
+      const up = new THREE.Vector3().crossVectors(right, forward).normalize();
+      const corners = [
+        tip.clone().addScaledVector(right, -halfW * slant).addScaledVector(up, -halfW * slant),
+        tip.clone().addScaledVector(right, halfW * slant).addScaledVector(up, -halfW * slant),
+        tip.clone().addScaledVector(right, halfW * slant).addScaledVector(up, halfW * slant),
+        tip.clone().addScaledVector(right, -halfW * slant).addScaledVector(up, halfW * slant),
+      ];
+      const edges = [];
+      for (const corner of corners) edges.push(origin.clone(), corner);
+      for (let i = 0; i < 4; i += 1) edges.push(corners[i], corners[(i + 1) % 4]);
+      const cone = new THREE.LineSegments(
+        new THREE.BufferGeometry().setFromPoints(edges),
+        new THREE.LineBasicMaterial({ color: tint }),
+      );
+      cone.userData.helper = true;
+      group.add(cone);
+
+      // Keyframe path: a polyline plus a dot per key, so the move is legible in the scene.
+      const keys = def.keys || [];
+      if (keys.length) {
+        const points = keys.map((k) => new THREE.Vector3(k.pos[0], k.pos[1], k.pos[2]));
+        if (points.length >= 2) {
+          const line = new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints(points),
+            new THREE.LineBasicMaterial({ color: 0xf0a83a, linewidth: 2 }),
+          );
+          line.userData.helper = true;
+          group.add(line);
+        }
+        for (const key of keys) {
+          const dot = new THREE.Mesh(
+            new THREE.SphereGeometry(0.14, 14, 12),
+            new THREE.MeshBasicMaterial({ color: 0xf0a83a }),
+          );
+          dot.position.set(key.pos[0], key.pos[1], key.pos[2]);
+          dot.userData.helper = true;
+          group.add(dot);
+
+          // A short aim line shows which way that key looks.
+          const aimDir = new THREE.Vector3(
+            key.target[0] - key.pos[0],
+            key.target[1] - key.pos[1],
+            key.target[2] - key.pos[2],
+          );
+          if (aimDir.lengthSq() > 1e-6) aimDir.normalize().multiplyScalar(1.1 + aimDir.length() * 0);
+          const aim = new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints([
+              new THREE.Vector3(key.pos[0], key.pos[1], key.pos[2]),
+              new THREE.Vector3(key.pos[0], key.pos[1], key.pos[2]).add(aimDir),
+            ]),
+            new THREE.LineDashedMaterial({ color: 0xf0a83a, dashSize: 0.18, gapSize: 0.12 }),
+          );
+          aim.computeLineDistances();
+          aim.userData.helper = true;
+          group.add(aim);
+        }
+      }
+    }
+
+    return () => {
+      sc.remove(group);
+      disposeTree(group);
+      group.traverse((child) => {
+        child.geometry?.dispose?.();
+        if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose?.());
+        else child.material?.dispose?.();
+      });
+    };
+  }, [scene.cameras, scene.activeCamera, view, fatal]);
+
+  /*
+   * Object gizmo. TransformControls moves the real mesh; while it is attached it owns the
+   * pointer, so the drag-to-pick handler below must stand down.
+   */
+  React.useEffect(() => {
+    const renderer = rendererRef.current;
+    const sc = sceneRef.current;
+    if (!renderer || !sc) return undefined;
+
+    const gizmo = new TransformControls(freeCamRef.current, renderer.domElement);
+    const helper = typeof gizmo.getHelper === 'function' ? gizmo.getHelper() : gizmo;
+    helper.userData.helper = true;
+    sc.add(helper);
+    gizmoRef.current = gizmo;
+
+    gizmo.addEventListener('dragging-changed', (event) => {
+      if (controlsRef.current) controlsRef.current.enabled = !event.value;
+      if (event.value) gizmoRef.current.__before = stateRef.current;
+    });
+
+    // Write the transform back into scene state so the inspector and exports agree.
+    gizmo.addEventListener('objectChange', () => {
+      const target = gizmo.object;
+      const id = target && target.userData ? target.userData.id : null;
+      if (!id) return;
+      const nextScale = [round(target.scale.x), round(target.scale.y), round(target.scale.z)];
+      setScene((s) => ({
+        ...s,
+        objects: s.objects.map((o) =>
+          o.id === id
+            ? {
+                ...o,
+                pos: [round(target.position.x), round(target.position.y), round(target.position.z)],
+                rot: [
+                  round((target.rotation.x * 180) / Math.PI),
+                  round((target.rotation.y * 180) / Math.PI),
+                  round((target.rotation.z * 180) / Math.PI),
+                ],
+                scale: nextScale,
+              }
+            : o,
+        ),
+      }));
+    });
+
+    gizmo.addEventListener('mouseUp', () => {
+      const before = gizmoRef.current && gizmoRef.current.__before;
+      if (before) {
+        pushUndo(before);
+        gizmoRef.current.__before = null;
+      }
+    });
+
+    return () => {
+      gizmo.detach();
+      gizmo.dispose();
+      sc.remove(helper);
+      gizmoRef.current = null;
+    };
+  }, [fatal]);
+
+  /* Attach the gizmo to whichever object is selected, and only in free view. */
+  React.useEffect(() => {
+    const gizmo = gizmoRef.current;
+    if (!gizmo) return;
+    const mesh = selected ? objectsRef.current.get(selected) : null;
+    if (mesh && view === 'free') {
+      gizmo.attach(mesh);
+      gizmo.setMode(gizmoMode);
+    } else {
+      gizmo.detach();
+    }
+  }, [selected, view, gizmoMode, scene.objects]);
+
+  /*
+   * Motion path for the selected object, drawn in the free view.
+   *
+   * The curve is a centripetal catmull-rom through the position keyframes, and every keyframe
+   * is marked on it. Alt-clicking the curve inserts a keyframe at THAT point, and its time is
+   * derived by inverting the arc-length <-> time mapping, so the new key plays at the instant
+   * the object actually arrives there. Alt-clicking an existing point removes it.
+   */
+  React.useEffect(() => {
+    const sc = sceneRef.current;
+    if (!sc) return undefined;
+
+    const group = new THREE.Group();
+    group.userData.helper = true;
+    sc.add(group);
+
+    const track = selected && scene.tracks ? scene.tracks[trackKey('object', selected, 'pos')] : null;
+    if (track && track.length >= 2 && view === 'free') {
+      const path = buildPath(track);
+      if (path) {
+        const geometry = new THREE.BufferGeometry().setFromPoints(
+          Array.from({ length: 97 }, (_, i) => path.curve.getPointAt(i / 96)),
+        );
+        const line = new THREE.Line(geometry, new THREE.LineBasicMaterial({ color: 0x22d3ee }));
+        line.userData.helper = true;
+        group.add(line);
+
+        for (const kf of track) {
+          const dot = new THREE.Mesh(
+            new THREE.SphereGeometry(0.09, 12, 10),
+            new THREE.MeshBasicMaterial({ color: 0x22d3ee }),
+          );
+          dot.position.set(kf.v[0], kf.v[1], kf.v[2]);
+          dot.userData.helper = true;
+          group.add(dot);
+        }
+        pathRef.current = { path, track };
+      }
+    } else {
+      pathRef.current = null;
+    }
+
+    return () => {
+      pathRef.current = null;
+      sc.remove(group);
+      disposeTree(group);
+    };
+  }, [selected, scene.tracks, view, fatal]);
+
+  /* Alt-click on the motion curve adds a keyframe; alt-click on a point removes it. */
+  React.useEffect(() => {
+    const renderer = rendererRef.current;
+    if (!renderer) return undefined;
+    const el = renderer.domElement;
+
+    /*
+     * Pick in SCREEN space, not by intersecting a ground plane: the curve lives at whatever
+     * height the keyframes do, so a plane test misses it. Project dense samples and take the
+     * nearest one to the pointer, which is exactly what the user is aiming at.
+     */
+    const onPathClick = (event) => {
+      const info = pathRef.current;
+      if (!info || !event.altKey) return;
+      const rect = el.getBoundingClientRect();
+      const cam = freeCamRef.current;
+      if (!cam) return;
+      // Projecting needs an up-to-date view inverse; OrbitControls writes it lazily.
+      cam.updateMatrixWorld();
+      cam.matrixWorldInverse.copy(cam.matrixWorld).invert();
+
+      const px = event.clientX - rect.left;
+      const py = event.clientY - rect.top;
+      const projected = new THREE.Vector3();
+      let best = null;
+      const samples = 240;
+      for (let i = 0; i <= samples; i += 1) {
+        const f = i / samples;
+        info.path.curve.getPointAt(f, projected);
+        projected.project(cam);
+        const sx = ((projected.x + 1) / 2) * rect.width;
+        const sy = ((1 - projected.y) / 2) * rect.height;
+        const d = Math.hypot(sx - px, sy - py);
+        if (!best || d < best.d) best = { d, f };
+      }
+      // 14 px is a comfortable click tolerance on a 1px curve.
+      if (!best || best.d > 14) return;
+
+      const at = info.path.curve.getPointAt(best.f);
+      const t = timeAtArcFraction(info.path, info.track, best.f);
+      setScene((s) => {
+        const key = trackKey('object', selected, 'pos');
+        const frames = s.tracks && s.tracks[key] ? s.tracks[key] : [];
+        // A click this close to an existing key removes it instead of stacking a duplicate.
+        const near = frames.findIndex(
+          (k) => Math.hypot(k.v[0] - at.x, k.v[1] - at.y, k.v[2] - at.z) < 0.3 || Math.abs(k.t - t) < 0.04,
+        );
+        if (near >= 0) {
+          if (frames.length <= 2) return s; // a path needs two points
+          return { ...s, tracks: { ...s.tracks, [key]: frames.filter((_, i) => i !== near) } };
+        }
+        const value = [round(at.x), round(at.y), round(at.z)];
+        const next = [...frames, { t, v: value, ease: 'easeInOut' }].sort((a, b) => a.t - b.t);
+        return { ...s, tracks: { ...s.tracks, [key]: next } };
+      });
+      setStatus({ text: `轨迹上已插入关键帧（t=${t.toFixed(2)}s）`, bad: false });
+    };
+
+    el.addEventListener('click', onPathClick);
+    return () => el.removeEventListener('click', onPathClick);
+  }, [selected]);
+
+  /* picking and drag */
+  React.useEffect(() => {
+    const renderer = rendererRef.current;
+    if (!renderer) return undefined;
+    const el = renderer.domElement;
+    const ray = new THREE.Raycaster();
+    const ndc = new THREE.Vector2();
+    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const hit = new THREE.Vector3();
+
+    const aim = (event) => {
+      const rect = el.getBoundingClientRect();
+      ndc.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+      ndc.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+      ray.setFromCamera(ndc, camFor());
+    };
+
+    const onDown = (event) => {
+      if (event.button !== 0) return;
+      // The gizmo owns the pointer while it is attached; picking would fight it.
+      const gizmo = gizmoRef.current;
+      if (gizmo && gizmo.dragging) return;
+      aim(event);
+      const hits = ray.intersectObjects([...objectsRef.current.values()], true);
+      const found = hits.find((x) => x.object.userData.ownerId);
+      if (!found) {
+        /*
+         * Alt-click is reserved for editing the motion curve, which requires a selection.
+         * Clearing it here would remove the very path the user is trying to click on.
+         */
+        if (!event.altKey) setSelected(null);
+        return;
+      }
+      const id = found.object.userData.ownerId;
+      setSelected(id);
+      // A gizmo handle takes over from here; the drag handler would double-move the object.
+      if (gizmo && gizmo.axis) return;
+      const mesh = objectsRef.current.get(id);
+      if (!mesh) return;
+      plane.constant = -mesh.position.y;
+      if (ray.ray.intersectPlane(plane, hit)) {
+        // Snapshot here, not per move: one drag is one undoable action.
+        dragRef.current = { id, offset: mesh.position.clone().sub(hit), before: stateRef.current };
+        controlsRef.current.enabled = false;
+      }
+    };
+
+    const onMove = (event) => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      aim(event);
+      if (!ray.ray.intersectPlane(plane, hit)) return;
+      const next = hit.clone().add(drag.offset);
+      const snap = event.shiftKey ? 0.25 : 0;
+      const q = (v) => (snap ? Math.round(v / snap) * snap : round(v));
+      const x = q(next.x);
+      const z = q(next.z);
+      const at = timeRef.current;
+      setScene((s) => {
+        const current = s.objects.find((o) => o.id === drag.id);
+        // Skip identical positions so a still pointer does not churn React state.
+        if (!current || (current.pos[0] === x && current.pos[2] === z)) return s;
+        let nextState = {
+          ...s,
+          objects: s.objects.map((o) => (o.id === drag.id ? { ...o, pos: [x, o.pos[1], z] } : o)),
+        };
+        // An animated object is drawn from its track: write there or the move is undone.
+        nextState = writeAnimated(nextState, drag.id, 'pos', [x, current.pos[1], z], at) || nextState;
+        return nextState;
+      });
+    };
+
+    const onUp = () => {
+      const drag = dragRef.current;
+      dragRef.current = null;
+      if (controlsRef.current) controlsRef.current.enabled = true;
+      if (!drag) return;
+      const moved = stateRef.current.objects.find((o) => o.id === drag.id);
+      const before = drag.before.objects.find((o) => o.id === drag.id);
+      if (moved && before && (moved.pos[0] !== before.pos[0] || moved.pos[2] !== before.pos[2])) {
+        pushUndo(drag.before);
+      }
+    };
+
+    el.addEventListener('pointerdown', onDown);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      el.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, [fatal]);
+
+  const addAnimTrack = (kind, item, prop) => {
+    const key = trackKey(kind, item.id, prop.key);
+    if (scene.tracks && scene.tracks[key]) return;
+    edit((s) => ({
+      ...s,
+      tracks: {
+        ...(s.tracks || {}),
+        [key]: [{ t: 0, v: prop.read(item), ease: 'easeInOut' }],
+      },
+    }));
+    setStatus({ text: `已为「${item.name}」的${prop.label}添加轨道`, bad: false });
+  };
+
+  /*
+   * Writing to an animated property.
+   *
+   * When a property has a track, the mesh is driven by the sampled value, so writing the
+   * object's static field is discarded on the very next frame — the "drag snaps back" bug.
+   * The write must land on the keyframe under the playhead instead: replace the key at that
+   * time, or insert one, which is also what an editor does when you move an animated object.
+   */
+  const writeAnimated = (objects, id, propKey, value, timeAt) => {
+    const key = trackKey('object', id, propKey);
+    const track = objects.tracks && objects.tracks[key];
+    if (!track || !track.length) return null;
+    const next = upsertKeyframe(track, timeAt, value);
+    return { ...objects, tracks: { ...objects.tracks, [key]: next } };
+  };
+
+  const patchObject = (id, patch) =>
+    edit((s) => {
+      let next = { ...s, objects: s.objects.map((o) => (o.id === id ? { ...o, ...patch } : o)) };
+      // Route animated properties onto the track as well, so the change survives the frame.
+      for (const [propKey, value] of Object.entries(patch)) {
+        if (propKey === 'pos' || propKey === 'rot' || propKey === 'scale') {
+          next = writeAnimated(next, id, propKey, value, time) || next;
+        }
+      }
+      return next;
+    });
+  const patchCamera = (id, patch) =>
+    edit((s) => ({ ...s, cameras: s.cameras.map((c) => (c.id === id ? { ...c, ...patch } : c)) }));
+
+  /*
+   * Numbering follows the highest existing index so deleting a row cannot cause duplicates.
+   * Cameras are lettered ("机位 A"), objects are numbered ("方块 3"), so both forms count.
+   */
+  const nextNumber = (list, prefix) =>
+    list.reduce((max, item) => {
+      const match = new RegExp(`^${prefix}\\s*([A-Za-z]|\\d+)$`).exec(String(item.name || ''));
+      if (!match) return max;
+      const token = match[1];
+      const value = /^\d+$/.test(token) ? Number(token) : token.toUpperCase().charCodeAt(0) - 64;
+      return Math.max(max, value);
+    }, 0) + 1;
+
+  const cameraName = (n) =>
+    n <= 26 ? `机位 ${String.fromCharCode(64 + n)}` : `机位 ${n}`;
+
+  /*
+   * Finds a free spot near the current view target. Placing every new object at one fixed
+   * offset stacks them on top of each other, which looks like the button did nothing.
+   */
+  const freeSpot = (existing) => {
+    const target = controlsRef.current ? controlsRef.current.target : null;
+    const baseX = target ? round(target.x) : 0;
+    const baseZ = target ? round(target.z) : 0;
+    const step = 1.4;
+    const footprint = 1;
+    const taken = (x, z) =>
+      existing.some((o) => Math.abs(o.pos[0] - x) < footprint && Math.abs(o.pos[2] - z) < footprint);
+
+    for (let ring = 1; ring <= 6; ring += 1) {
+      for (const [dx, dz] of [
+        [ring, 0],
+        [0, ring],
+        [-ring, 0],
+        [0, -ring],
+        [ring, ring],
+        [-ring, ring],
+        [ring, -ring],
+        [-ring, -ring],
+      ]) {
+        const x = round(baseX + dx * step);
+        const z = round(baseZ + dz * step);
+        if (!taken(x, z)) return [x, 0, z];
+      }
+    }
+    return [round(baseX + step * 7), 0, round(baseZ)];
+  };
+
+  const addObject = (kind) => {
+    const n = nextNumber(scene.objects, kind === 'mannequin' ? '人形' : '方块');
+    const spot = freeSpot(scene.objects);
+    const item =
+      kind === 'mannequin'
+        ? {
+            id: uid('man'),
+            kind,
+            name: `人形 ${n}`,
+            pos: spot,
+            rot: [0, 0, 0],
+            scale: 1,
+            tone: n % TONES.length,
+            pose: 'stand',
+          }
+        : {
+            id: uid('box'),
+            kind,
+            name: `方块 ${n}`,
+            pos: spot,
+            rot: [0, 0, 0],
+            size: [1, 1, 1],
+            tone: n % TONES.length,
+          };
+    edit((s) => ({ ...s, objects: [...s.objects, item] }));
+    setSelected(item.id);
+  };
+
+  const addCamera = () => {
+    const cam = freeCamRef.current;
+    const n = nextNumber(scene.cameras, '机位');
+    const item = {
+      id: uid('cam'),
+      name: cameraName(n),
+      pos: cam ? [round(cam.position.x), round(cam.position.y), round(cam.position.z)] : [4, 2, 5],
+      target: [round(controlsRef.current.target.x), round(controlsRef.current.target.y), round(controlsRef.current.target.z)],
+      fov: Math.round(cam ? cam.fov : 40),
+      aspect: 1.7778,
+      near: 0.1,
+      far: 200,
+      keys: [],
+    };
+    edit((s) => ({ ...s, cameras: [...s.cameras, item], activeCamera: item.id }));
+  };
+
+  const resetScene = () => {
+    const confirmed = window.confirm('重置会清空当前场景，并恢复默认的方块与人形。继续吗？');
+    if (!confirmed) return;
+    pushUndo(scene);
+    setScene(seedScene());
+    setSelected(null);
+    setStatus({ text: '已重置为默认场景。', bad: false });
+  };
+
+  const removeCamera = (id) => {
+    edit((s) => {
+      const cameras = s.cameras.filter((c) => c.id !== id);
+      return { ...s, cameras, activeCamera: cameras[0] ? cameras[0].id : null };
+    });
+  };
+
+  /* camera keys: capture the current framing at a time, then export the path */
+  const addKey = (id) => {
+    const cam = freeCamRef.current;
+    const framing = view === 'cam' && activeCamera ? activeCamera : null;
+    const pos = framing ? framing.pos : [round(cam.position.x), round(cam.position.y), round(cam.position.z)];
+    const target = framing
+      ? framing.target
+      : [round(controlsRef.current.target.x), round(controlsRef.current.target.y), round(controlsRef.current.target.z)];
+
+    // Refuse a duplicate key: it would export a zero-length move that still reports success.
+    const keys = (activeCamera && activeCamera.keys) || [];
+    const last = keys[keys.length - 1];
+    if (last && last.pos.every((v, i) => Math.abs(v - pos[i]) < 1e-3) && last.target.every((v, i) => Math.abs(v - target[i]) < 1e-3)) {
+      setStatus({ text: '与上一帧完全相同，请先移动视角再记录。', bad: true });
+      return;
+    }
+
+    /*
+     * Compute the new count BEFORE the state update: a setState updater runs during render,
+     * so a value assigned inside it is still stale when the status message is built.
+     */
+    const nextCount = keys.length + 1;
+    edit((s) => ({
+      ...s,
+      cameras: s.cameras.map((c) => {
+        if (c.id !== id) return c;
+        const list = (c.keys || []).slice();
+        const t = list.length ? round(list[list.length - 1].t + 1) : 0;
+        list.push({ t, pos, target });
+        return { ...c, keys: list };
+      }),
+    }));
+    setStatus({ text: `已记录关键帧，当前共 ${nextCount} 帧`, bad: false });
+  };
+
+  const clearKeys = (id) => {
+    edit((s) => ({ ...s, cameras: s.cameras.map((c) => (c.id === id ? { ...c, keys: [] } : c)) }));
+    setStatus({ text: '已清空运镜关键帧', bad: false });
+  };
+
+  /*
+   * Saving prefers the Host route, which writes straight into the workspace so the agent
+   * can pick the files up. When that route is not mounted yet (the Host half of a freshly
+   * installed bundle only loads on the next app start), fall back to handing the files to
+   * the browser so an export is never silently lost.
+   */
+  async function saveFiles(name, files) {
+    let hostError = '';
+    try {
+      const res = await fetch(SAVE_ROUTE, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, files }),
+      });
+      const text = await res.text();
+      let payload = null;
+      try {
+        payload = JSON.parse(text);
+      } catch {
+        payload = null;
+      }
+      if (res.ok && payload && !payload.error) {
+        return { via: 'host', dir: payload.dir, count: (payload.files || []).length };
+      }
+      hostError = (payload && payload.error) || `HTTP ${res.status}`;
+    } catch (error) {
+      hostError = (error && error.message) || String(error);
+    }
+    downloadZip(name, files);
+    return { via: 'download', hostError, count: files.length, zip: `${name}.zip` };
+  }
+
+  async function exportPasses() {
+    const renderer = rendererRef.current;
+    const sc = sceneRef.current;
+    if (!activeCamera) {
+      setStatus({ text: '当前没有可用的机位，无法导出。请先在左侧新建机位。', bad: true });
+      return;
+    }
+    if (!renderer || !sc) {
+      setStatus({ text: '三维视图尚未就绪，请稍后重试。', bad: true });
+      return;
+    }
+    setBusy('export');
+    setStatus({ text: '正在渲染参考通道…', bad: false });
+
+    /*
+     * Passes mutate the live scene's materials and background, which the animation loop is
+     * rendering at the same time. Suspend the loop and always restore, so a failure cannot
+     * leave the viewport stuck in a depth shader.
+     */
+    exportingRef.current = true;
+    const savedOverride = sc.overrideMaterial;
+    const savedBackground = sc.background;
+    const swapped = [];
+    let tmp = null;
+
+    try {
+      const longEdge = Number(resolution) || 1024;
+      const width = round8(longEdge);
+      const height = round8(width / (activeCamera.aspect || 1.7778));
+      const cam = cameraObject({ ...activeCamera, aspect: width / height });
+      const helpers = helpersRef.current;
+
+      tmp = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
+      tmp.setPixelRatio(1);
+      tmp.setSize(width, height, false);
+
+      const depthRange = depthWindow(sc, cam);
+      sc.overrideMaterial = depthMaterial({ near: depthRange.near, far: depthRange.far });
+      const depthCanvas = grab(tmp, sc, cam, width, height, helpers);
+
+      sc.overrideMaterial = normalMaterial();
+      const normalCanvas = grab(tmp, sc, cam, width, height, helpers);
+      sc.overrideMaterial = null;
+
+      const edgeCanvas = document.createElement('canvas');
+      edgeCanvas.width = width;
+      edgeCanvas.height = height;
+      edgeCanvas
+        .getContext('2d')
+        .putImageData(cannyFrom(normalCanvas.getContext('2d').getImageData(0, 0, width, height), width, height), 0, 0);
+
+      sc.traverse((o) => {
+        if (!o.isMesh || !o.userData.ownerId) return;
+        swapped.push([o, o.material]);
+        o.material = segMaterialFor(Math.max(0, scene.objects.findIndex((s) => s.id === o.userData.ownerId)));
+      });
+      sc.background = new THREE.Color(0x000000);
+      const segCanvas = grab(tmp, sc, cam, width, height, helpers);
+      sc.background = savedBackground;
+      for (const [o, m] of swapped) o.material = m;
+      swapped.length = 0;
+
+      const beautyCanvas = grab(tmp, sc, cam, width, height, helpers);
+
+      /*
+       * The segmentation pass is only useful if the caller knows which colour is which
+       * object, so the palette ships beside it instead of being inferred from a hash.
+       */
+      const palette = scene.objects.map((object, index) => {
+        const colour = segColor(index);
+        return {
+          id: object.id,
+          name: object.name,
+          kind: object.kind,
+          rgb: colour,
+          index,
+        };
+      });
+
+      const cameraJson = {
+        camera: {
+          id: activeCamera.id,
+          name: activeCamera.name,
+          pos: activeCamera.pos,
+          target: activeCamera.target,
+          fov: activeCamera.fov,
+          aspect: activeCamera.aspect,
+          near: activeCamera.near,
+          far: activeCamera.far,
+        },
+        resolution: { width, height },
+        passes: ['depth', 'normal', 'canny', 'seg', 'beauty'],
+        units: scene.units,
+        generatedAt: new Date().toISOString(),
+      };
+
+      const saved = await saveFiles(`${slug(activeCamera.name)}-${stamp()}`, [
+        { name: 'depth.png', dataUrl: depthCanvas.toDataURL('image/png') },
+        { name: 'normal.png', dataUrl: normalCanvas.toDataURL('image/png') },
+        { name: 'canny.png', dataUrl: edgeCanvas.toDataURL('image/png') },
+        { name: 'seg.png', dataUrl: segCanvas.toDataURL('image/png') },
+        { name: 'beauty.png', dataUrl: beautyCanvas.toDataURL('image/png') },
+        { name: 'camera.json', text: JSON.stringify(cameraJson, null, 2) },
+        { name: 'scene.json', text: JSON.stringify(scene, null, 2) },
+        { name: 'seg-palette.json', text: JSON.stringify(palette, null, 2) },
+      ]);
+
+      // Show the passes immediately: the point of the tool is to look, adjust, re-export.
+      setShots([
+        { name: 'beauty', dataUrl: beautyCanvas.toDataURL('image/png') },
+        { name: 'depth', dataUrl: depthCanvas.toDataURL('image/png') },
+        { name: 'normal', dataUrl: normalCanvas.toDataURL('image/png') },
+        { name: 'canny', dataUrl: edgeCanvas.toDataURL('image/png') },
+        { name: 'seg', dataUrl: segCanvas.toDataURL('image/png') },
+      ]);
+      setLastDir(saved.via === 'host' ? saved.dir : `${saved.zip}（浏览器下载）`);
+      setStatus({ text: describeSave(saved, `已导出 ${saved.count} 个文件`), bad: saved.via !== 'host' });
+    } catch (error) {
+      setStatus({ text: `导出失败：${(error && error.message) || error}`, bad: true });
+    } finally {
+      // Restore everything the passes touched, even on failure.
+      sc.overrideMaterial = savedOverride;
+      sc.background = savedBackground;
+      for (const [o, m] of swapped) o.material = m;
+      if (tmp) tmp.dispose();
+      exportingRef.current = false;
+      setBusy('');
+    }
+  }
+
+  async function exportPath() {
+    if (!activeCamera) return;
+    const keys = activeCamera.keys || [];
+    if (keys.length < 2) {
+      setStatus({ text: '至少需要 2 个关键帧才能导出运镜轨迹。', bad: true });
+      return;
+    }
+    setBusy('path');
+    try {
+      const track = {
+        camera: { id: activeCamera.id, name: activeCamera.name, fov: activeCamera.fov, aspect: activeCamera.aspect },
+        units: scene.units,
+        interpolation: 'linear',
+        keys: keys.map((k) => ({ t: k.t, pos: k.pos, target: k.target })),
+        durationSeconds: keys[keys.length - 1].t,
+        generatedAt: new Date().toISOString(),
+      };
+      const saved = await saveFiles(`move-${slug(activeCamera.name)}-${stamp()}`, [
+        { name: 'camera-path.json', text: JSON.stringify(track, null, 2) },
+      ]);
+      setStatus({ text: describeSave(saved, `已导出运镜轨迹（${keys.length} 帧）`), bad: saved.via !== 'host' });
+    } catch (error) {
+      setStatus({ text: `轨迹导出失败：${(error && error.message) || error}`, bad: true });
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function exportStoryboard() {
+    const renderer = rendererRef.current;
+    const sc = sceneRef.current;
+    if (!scene.cameras.length) {
+      setStatus({ text: '还没有机位，无法导出分镜。', bad: true });
+      return;
+    }
+    if (!renderer || !sc) {
+      setStatus({ text: '三维视图尚未就绪，请稍后重试。', bad: true });
+      return;
+    }
+    setBusy('board');
+    setStatus({ text: '正在渲染分镜稿…', bad: false });
+    exportingRef.current = true;
+    try {
+      const cw = 480;
+      const pad = 12;
+      const labelH = 20;
+      const cells = [];
+      for (const def of scene.cameras) {
+        const ch = round8(cw / (def.aspect || 1.7778));
+        const cam = cameraObject({ ...def, aspect: cw / ch });
+        const tmp = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
+        tmp.setPixelRatio(1);
+        tmp.setSize(cw, ch, false);
+        const canvas = grab(tmp, sc, cam, cw, ch, helpersRef.current);
+        tmp.dispose();
+        cells.push({ canvas, label: def.name, h: ch });
+      }
+      const cols = Math.min(3, cells.length);
+      const rows = Math.ceil(cells.length / cols);
+      const cellH = Math.max(...cells.map((c) => c.h));
+      const sheet = document.createElement('canvas');
+      sheet.width = cols * cw + pad * (cols + 1);
+      sheet.height = rows * (cellH + labelH) + pad * (rows + 1);
+      const g = sheet.getContext('2d');
+      g.fillStyle = '#11181f';
+      g.fillRect(0, 0, sheet.width, sheet.height);
+      cells.forEach((cell, i) => {
+        const x = pad + (i % cols) * (cw + pad);
+        const y = pad + Math.floor(i / cols) * (cellH + labelH + pad);
+        g.drawImage(cell.canvas, x, y);
+        g.fillStyle = '#dbe4ee';
+        g.font = '13px system-ui, sans-serif';
+        g.fillText(cell.label, x + 2, y + cell.h + 15);
+      });
+      const saved = await saveFiles(`storyboard-${stamp()}`, [{ name: 'storyboard.png', dataUrl: sheet.toDataURL('image/png') }]);
+      setStatus({ text: describeSave(saved, '已导出分镜稿'), bad: saved.via !== 'host' });
+    } catch (error) {
+      setStatus({ text: `分镜导出失败：${(error && error.message) || error}`, bad: true });
+    } finally {
+      exportingRef.current = false;
+      setBusy('');
+    }
+  }
+
+  async function saveScene() {
+    setBusy('save');
+    try {
+      const saved = await saveFiles(`scene-${stamp()}`, [{ name: 'scene.json', text: JSON.stringify(scene, null, 2) }]);
+      setStatus({ text: describeSave(saved, '场景已保存'), bad: saved.via !== 'host' });
+    } catch (error) {
+      setStatus({ text: `保存失败：${(error && error.message) || error}`, bad: true });
+    } finally {
+      setBusy('');
+    }
+  }
+
+  /*
+   * The inspector shows the pose at the playhead, not the stored static values: otherwise an
+   * animated object would display values that disagree with what the viewport is drawing.
+   * Edits are routed back onto the track by patchObject, so the two stay in sync.
+   */
+  const selectedObject = scene.objects.find((o) => o.id === selected) || null;
+  const sel = selectedObject
+    ? (() => {
+        const sampled = sampleObjectTracks(scene, 'object', selectedObject.id, time);
+        return Object.keys(sampled).length ? { ...selectedObject, ...sampled } : selectedObject;
+      })()
+    : null;
+
+  const numField = (label, value, onChange, step) =>
+    h(
+      'div',
+      { className: 'field', key: label },
+      h('label', null, label),
+      h(NumberInput, { value: Number.isFinite(value) ? value : 0, step: step || 0.1, onCommit: onChange }),
+    );
+
+  /*
+   * Blender stacks transform axes as one row per axis: a bold label on the first row, the axis
+   * letter alone beneath it, and the value right-aligned with its unit. Three boxes squeezed
+   * onto one line stretches each to an unreadable width, so the stack is the honest layout.
+   */
+  const tripleField = (label, arr, onChange, step) =>
+    h(
+      'div',
+      { className: 'vec-field', key: label },
+      ['X', 'Y', 'Z'].map((axis, i) =>
+        h(
+          'div',
+          { className: 'vec-row', key: axis },
+          h(
+            'label',
+            { className: `vec-axis ax-${axis.toLowerCase()}` },
+            // Blender shows the group label on the first row and only axes below it.
+            i === 0 ? h('b', null, label) : h('i', null, axis),
+          ),
+          h(NumberInput, {
+            axis,
+            step: step || 0.1,
+            value: arr[i],
+            onCommit: (next) => {
+              const copy = arr.slice();
+              copy[i] = next;
+              onChange(copy);
+            },
+          }),
+        ),
+      ),
+    );
+
+  const keyCount = (activeCamera && activeCamera.keys ? activeCamera.keys.length : 0) || 0;
+  /*
+   * In free view the user has framed something the active camera does not describe, so an
+   * export must not silently render the stale camera. Both flags below drive an explicit
+   * notice and a one-click "use this framing".
+   */
+  const freeFraming = viewerReady && view === 'free' && !!activeCamera;
+
+  const adoptFreeView = () => {    if (!activeCamera || !freeCamRef.current || !controlsRef.current) return;
+    patchCamera(activeCamera.id, {
+      pos: [
+        round(freeCamRef.current.position.x),
+        round(freeCamRef.current.position.y),
+        round(freeCamRef.current.position.z),
+      ],
+      target: [
+        round(controlsRef.current.target.x),
+        round(controlsRef.current.target.y),
+        round(controlsRef.current.target.z),
+      ],
+    });
+    setStatus({ text: `已用当前视角更新「${activeCamera.name}」。`, bad: false });
+  };
+
+  const copyPath = async () => {
+    try {
+      await navigator.clipboard.writeText(lastDir);
+      setStatus({ text: '路径已复制。', bad: false });
+    } catch {
+      setStatus({ text: `复制失败，路径：${lastDir}`, bad: true });
+    }
+  };
+
+  /* Framebox must honour BOTH limits or a 9:16 frame is squashed into a landscape box. */
+  const frameAspect = activeCamera ? activeCamera.aspect : 1.7778;
+  /*
+   * The guide must sit exactly on the letterboxed render, so it is sized from the same
+   * rectangle the render loop computes rather than from an arbitrary percentage.
+   */
+  const [viewportSize, setViewportSize] = React.useState({ w: 0, h: 0 });
+  React.useEffect(() => {
+    const host = boxRef.current;
+    if (!host) return undefined;
+    const measure = () => {
+      const rect = host.getBoundingClientRect();
+      setViewportSize({ w: Math.floor(rect.width), h: Math.floor(rect.height) });
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(host);
+    return () => ro.disconnect();
+  }, [fatal]);
+
+  const shotRect = (() => {
+    const { w, h } = viewportSize;
+    return fitShot(w, h, frameAspect);
+  })();
+
+  return h(
+    'div',
+    { className: 'd3d' },
+    h('style', null, CSS),
+    preview &&
+      h(
+        'div',
+        { className: 'lightbox', onClick: () => setPreview(null) },
+        h('img', { src: preview.dataUrl, alt: preview.name }),
+      ),
+
+    /* ---------- top bar ---------- */
+    h(
+      'div',
+      { className: 'topbar' },
+      h('div', { className: 'brand' }, h(CubeGlyph, { size: 15 }), h('span', null, '3D 导演台')),
+      h(
+        'div',
+        { className: 'group' },
+        h('button', { className: view === 'free' ? 'on' : '', onClick: () => setView('free') }, '自由'),
+        h('button', { className: view === 'cam' ? 'on' : '', onClick: () => setView('cam') }, '机位'),
+      ),
+      h(
+        'div',
+        { className: 'group' },
+        ...GIZMO_MODES.map(([mode, text]) =>
+          h(
+            'button',
+            {
+              key: mode,
+              className: gizmoMode === mode ? 'on' : '',
+              disabled: !selected || view !== 'free',
+              onClick: () => setGizmoMode(mode),
+            },
+            text,
+          ),
+        ),
+      ),
+      h(
+        'div',
+        { className: 'group' },
+        h(
+          'button',
+          {
+            className: showFrame && view === 'cam' ? 'on' : '',
+            disabled: view !== 'cam',
+            title: view === 'cam' ? '三分构图参考线' : '三分线属于机位取景，切到「机位」后可用',
+            onClick: () => setShowFrame((v) => !v),
+          },
+          '三分线',
+        ),
+        h('button', { className: showTimeline ? 'on' : '', onClick: () => setShowTimeline((v) => !v) }, '时间轴'),
+      ),
+      h('span', { className: 'spacer' }),
+      h(
+        'div',
+        { className: 'group' },
+        h('button', { onClick: undo, disabled: !!busy, title: '撤销（Ctrl+Z）' }, '撤销'),
+        h('button', { onClick: resetScene, disabled: !!busy }, '重置'),
+      ),
+      h(
+        'div',
+        { className: 'group' },
+        h('button', { onClick: saveScene, disabled: !!busy }, '保存场景'),
+        h('button', { onClick: exportStoryboard, disabled: !!busy }, '分镜'),
+        h('button', { className: 'primary', onClick: exportPasses, disabled: !!busy }, '导出参考图'),
+        h(
+          'button',
+          {
+            className: detached ? 'on' : '',
+            disabled: detachBusy,
+            title: detached ? '聚焦已打开的独立窗口' : '在独立窗口中打开',
+            onClick: () => (detached ? openDetached() : openDetached()),
+          },
+          detached ? '独立窗口 ●' : '⤢ 独立窗口',
+        ),
+      ),
+    ),
+
+    /* ---------- body: project tree | monitor + transport | inspector ---------- */
+    detached &&
+      h(
+        'div',
+        { className: 'detached-note' },
+        h('div', null, h('strong', null, '3D 导演台已在独立窗口中运行')),
+        h(
+          'p',
+          null,
+          '在独立窗口里继续编辑。点左侧栏的「3D 导演台」图标会把那个窗口带到前台；关闭它即可收回。',
+        ),
+        h(
+          'div',
+          { className: 'addrow' },
+          h('button', { onClick: openDetached, disabled: detachBusy }, '聚焦独立窗口'),
+          h('button', { onClick: closeDetached, disabled: detachBusy }, '关闭并收回'),
+        ),
+      ),
+    h(
+      'div',
+      { className: 'body' },
+      h(
+        'div',
+        { className: 'col-left', style: { width: layout.left } },
+        h(
+          'div',
+          { className: 'panel-head' },
+          h('span', null, '项目'),
+          h('span', null, String(scene.objects.length + scene.cameras.length)),
+        ),
+        h(
+          'div',
+          { className: 'tree' },
+          h('div', { className: 'tree-title' }, '物体'),
+          scene.objects.map((o) =>
+            h(
+              'div',
+              { key: o.id, className: `rowitem${o.id === selected ? ' on' : ''}`, onClick: () => setSelected(o.id) },
+              h('i', { className: 'dot' }),
+              renaming === o.id
+                ? h(NumberInputRename, {
+                    initial: o.name,
+                    onDone: (name) => {
+                      setRenaming(null);
+                      if (name && name !== o.name) patchObject(o.id, { name });
+                    },
+                  })
+                : h('span', { onDoubleClick: () => setRenaming(o.id), title: '双击重命名' }, o.name),
+              h('em', null, o.kind === 'mannequin' ? '人形' : '方块'),
+            ),
+          ),
+          h('div', { className: 'tree-title', style: { marginTop: 6 } }, '机位'),
+          scene.cameras.map((c) =>
+            h(
+              'div',
+              {
+                key: c.id,
+                className: `rowitem${c.id === scene.activeCamera ? ' on' : ''}`,
+                onClick: () => setScene((s) => ({ ...s, activeCamera: c.id })),
+              },
+              h('i', { className: 'dot' }),
+              h('span', null, c.name),
+              h('em', null, `${Math.round(c.fov)}°`),
+            ),
+          ),
+          h('p', { className: 'note', style: { padding: '4px 10px 0' } }, '双击名称可重命名；拖拽物体移动，Shift 吸附 0.25m。'),
+        ),
+        h(
+          'div',
+          { className: 'rail-foot' },
+          h('button', { onClick: () => addObject('box') }, '+ 方块'),
+          h('button', { onClick: () => addObject('mannequin') }, '+ 人形'),
+          h('button', { onClick: addCamera }, '+ 机位'),
+        ),
+      ),
+      /* Left column edge. */
+      h(Splitter, {
+        h,
+        React,
+        axis: 'x',
+        value: layout.left,
+        min: 150,
+        max: 520,
+        onResize: resizePart('left'),
+      }),
+
+      h(
+        'div',
+        { className: 'col-center' },
+        h(
+          'div',
+          { className: 'monitor' },
+          h('div', { className: 'stagebox', ref: boxRef }),
+          showFrame &&
+            view === 'cam' &&
+            shotRect &&
+            !fatal &&
+            h(
+              'div',
+              { className: 'framebox', style: { width: shotRect.width, height: shotRect.height } },
+              h('div', { style: { position: 'absolute', inset: 0, border: '1px solid rgba(255,255,255,.30)' } }),
+              h('div', { style: { position: 'absolute', left: '33.33%', top: 0, width: 1, height: '100%', background: 'rgba(255,255,255,.22)' } }),
+              h('div', { style: { position: 'absolute', left: '66.66%', top: 0, width: 1, height: '100%', background: 'rgba(255,255,255,.22)' } }),
+              h('div', { style: { position: 'absolute', top: '33.33%', left: 0, height: 1, width: '100%', background: 'rgba(255,255,255,.22)' } }),
+              h('div', { style: { position: 'absolute', top: '66.66%', left: 0, height: 1, width: '100%', background: 'rgba(255,255,255,.22)' } }),
+            ),
+          freeFraming &&
+            !fatal &&
+            h(
+              'div',
+              { className: 'adoptbar' },
+              h('span', null, '导出使用', h('strong', null, `「${activeCamera.name}」`), '，不是当前视角'),
+              h('button', { className: 'tiny', onClick: adoptFreeView }, '用当前视角更新'),
+            ),
+          h(
+            'div',
+            { className: 'hint' },
+            fatal || (view === 'cam' ? '机位视角 · 与导出画面一致' : '左键旋转 · 滚轮缩放 · 右键平移'),
+          ),
+        ),
+        h(
+          'div',
+          { className: 'transport' },
+          h('span', { className: 'respick' }, '长边',
+            h(
+              'select',
+              { value: String(resolution), onChange: (e) => setResolution(Number(e.target.value)) },
+              [512, 768, 1024, 1536].map((n) => h('option', { key: n, value: String(n) }, String(n))),
+            ),
+          ),
+          h('span', { style: { flex: 1 } }),
+          h(
+            'span',
+            { className: 'respick' },
+            activeCamera
+              ? activeCamera.name + ' · ' + Math.round(activeCamera.fov) + '° · ' + activeCamera.aspect.toFixed(2) + ':1'
+              : '无机位',
+          ),
+          h(
+            'span',
+            { className: `statusbar${status.bad ? ' bad' : ''}`, style: { border: 0, background: 'transparent', padding: 0 } },
+            status.text || '就绪',
+          ),
+        ),
+        shots.length > 0 &&
+          h(
+            'div',
+            { className: 'shots' },
+            shots.map((shot) =>
+              h(
+                'figure',
+                { key: shot.name, onClick: () => setPreview(shot) },
+                h('img', { src: shot.dataUrl, alt: shot.name }),
+                h('figcaption', null, shot.name),
+              ),
+            ),
+            h(
+              'div',
+              { className: 'shotpath' },
+              h('code', null, lastDir || ''),
+              lastDir && h('button', { className: 'tiny', onClick: copyPath }, '复制路径'),
+            ),
+          ),
+      ),
+
+      /* Right column edge: dragging left widens the inspector. */
+      h(Splitter, {
+        h,
+        React,
+        axis: 'x',
+        invert: true,
+        value: layout.right,
+        min: 190,
+        max: 560,
+        onResize: resizePart('right'),
+      }),
+
+      h(
+        'div',
+        { className: 'col-right insp', style: { width: layout.right } },
+        sel
+          ? h(
+              'section',
+              null,
+              h(
+                'h3',
+                { title: '双击重命名', onDoubleClick: () => setRenaming(`h-${sel.id}`) },
+                renaming === `h-${sel.id}`
+                  ? h(NumberInputRename, {
+                      initial: sel.name,
+                      onDone: (name) => {
+                        setRenaming(null);
+                        if (name && name !== sel.name) patchObject(sel.id, { name });
+                      },
+                    })
+                  : sel.name,
+              ),
+              tripleField('位置', sel.pos, (v) => patchObject(sel.id, { pos: v })),
+              tripleField('旋转°', sel.rot, (v) => patchObject(sel.id, { rot: v }), 15),
+              sel.kind === 'mannequin'
+                ? numField('缩放', objectScale(sel)[0], (v) => {
+                    const s = Math.max(0.05, v);
+                    patchObject(sel.id, { scale: [s, s, s] });
+                  }, 0.05)
+                : tripleField('缩放', objectScale(sel), (v) => patchObject(sel.id, { scale: v }), 0.05),
+              sel.kind === 'box' ? tripleField('尺寸', sel.size, (v) => patchObject(sel.id, { size: v })) : null,
+              sel.kind === 'mannequin' &&
+                h(
+                  'div',
+                  { className: 'field' },
+                  h('label', null, '姿态'),
+                  h(
+                    'select',
+                    { value: sel.pose || 'stand', onChange: (e) => patchObject(sel.id, { pose: e.target.value }) },
+                    POSES.map(([value, text]) => h('option', { key: value, value }, text)),
+                  ),
+                ),
+              numField('透明度', sel.opacity ?? 1, (v) => patchObject(sel.id, { opacity: Math.max(0, Math.min(1, v)) }), 0.05),
+              h(
+                'div',
+                { className: 'addrow' },
+                h(
+                  'button',
+                  {
+                    className: 'tiny',
+                    onClick: () => {
+                      edit((s) => ({ ...s, objects: s.objects.filter((o) => o.id !== sel.id) }));
+                      setSelected(null);
+                    },
+                  },
+                  '删除对象',
+                ),
+              ),
+              h('h3', { style: { marginTop: 12 } }, '动画轨道'),
+              ANIMATABLE.object.map((prop) => {
+                const key = trackKey('object', sel.id, prop.key);
+                const on = !!(scene.tracks && scene.tracks[key]);
+                return h(
+                  'div',
+                  { className: 'field', key: prop.key },
+                  h('label', null, prop.label),
+                  on
+                    ? h(
+                        'button',
+                        {
+                          className: 'tiny',
+                          title: '移除这条轨道及其全部关键帧',
+                          onClick: () =>
+                            edit((s) => {
+                              const next = { ...(s.tracks || {}) };
+                              delete next[key];
+                              return { ...s, tracks: next };
+                            }),
+                        },
+                        '有轨道 · 移除',
+                      )
+                    : h('button', { className: 'tiny', onClick: () => addAnimTrack('object', sel, prop) }, '+ 轨道'),
+                );
+              }),
+            )
+          : h('div', { className: 'empty' }, '在画布或左侧列表中选择一个对象。'),
+        activeCamera &&
+          h(
+            'section',
+            null,
+            h(
+              'h3',
+              { title: '双击重命名', onDoubleClick: () => setRenaming(`h-cam-${activeCamera.id}`) },
+              renaming === `h-cam-${activeCamera.id}`
+                ? h(NumberInputRename, {
+                    initial: activeCamera.name,
+                    onDone: (name) => {
+                      setRenaming(null);
+                      if (name && name !== activeCamera.name) patchCamera(activeCamera.id, { name });
+                    },
+                  })
+                : '机位 · ' + activeCamera.name,
+            ),
+            numField('视场角', activeCamera.fov, (v) => patchCamera(activeCamera.id, { fov: Math.min(120, Math.max(8, v)) }), 1),
+            h(
+              'div',
+              { className: 'field' },
+              h('label', null, '画幅'),
+              h(
+                'select',
+                { value: String(activeCamera.aspect), onChange: (e) => patchCamera(activeCamera.id, { aspect: Number(e.target.value) }) },
+                ASPECTS.map(([n, v]) => h('option', { key: n, value: String(v) }, n)),
+              ),
+            ),
+            tripleField('位置', activeCamera.pos, (v) => patchCamera(activeCamera.id, { pos: v })),
+            tripleField('朝向点', activeCamera.target, (v) => patchCamera(activeCamera.id, { target: v })),
+            h(
+              'div',
+              { className: 'addrow' },
+              h(
+                'button',
+                {
+                  className: 'tiny',
+                  onClick: () =>
+                    patchCamera(activeCamera.id, {
+                      pos: [round(freeCamRef.current.position.x), round(freeCamRef.current.position.y), round(freeCamRef.current.position.z)],
+                      target: [round(controlsRef.current.target.x), round(controlsRef.current.target.y), round(controlsRef.current.target.z)],
+                    }),
+                },
+                '用当前视角',
+              ),
+              scene.cameras.length > 1 &&
+                h('button', { className: 'tiny', onClick: () => removeCamera(activeCamera.id) }, '删除机位'),
+            ),
+            h(
+              'div',
+              { className: 'addrow', style: { marginTop: 10 } },
+              h('button', { className: 'tiny', onClick: () => addKey(activeCamera.id) }, '记录关键帧'),
+              h('button', { className: 'tiny', onClick: exportPath, disabled: !!busy }, '导出运镜轨迹'),
+              keyCount > 0 && h('button', { className: 'tiny', onClick: () => clearKeys(activeCamera.id) }, '清空'),
+            ),
+            h(
+              'p',
+              { className: 'note' },
+              `运镜关键帧 ${keyCount} 个` + (keyCount >= 2 ? '，可导出轨迹。' : '；至少 2 帧可导出。'),
+            ),
+          ),
+        h(
+          'section',
+          null,
+          h('h3', null, '灯光'),
+          numField('方位角', scene.light.azimuth, (v) => edit((s) => ({ ...s, light: { ...s.light, azimuth: v } })), 5),
+          numField('高度角', scene.light.elevation, (v) => edit((s) => ({ ...s, light: { ...s.light, elevation: v } })), 5),
+          numField('强度', scene.light.intensity, (v) => edit((s) => ({ ...s, light: { ...s.light, intensity: v } })), 0.1),
+        ),
+      ),
+    ),
+
+    /* ---------- timeline spans the full width beneath the body ---------- */
+    showTimeline &&
+      h(Splitter, {
+        h,
+        React,
+        axis: 'y',
+        invert: true,
+        value: layout.timeline,
+        min: 120,
+        max: Math.max(200, layoutHeight * 0.62),
+        onResize: resizePart('timeline'),
+      }),
+    showTimeline &&
+      h(Timeline, {
+        h,
+        React,
+        scene,
+        time,
+        setTime,
+        playing,
+        setPlaying,
+        onChange: setScene,
+        animatable: { props: ANIMATABLE, targets: ANIM_TARGETS },
+        height: layout.timeline,
+      }),
+  );
+}
+
+function slug(text) {
+  return (
+    String(text)
+      .toLowerCase()
+      .replace(/[^a-z0-9\u4e00-\u9fa5]+/g, '-')
+      .replace(/^-|-$/g, '') || 'shot'
+  );
+}
+
+/* Browser fallback: hand the whole export over as one archive. */
+function downloadZip(name, files) {
+  const blob = buildZip(files);
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `${name}.zip`;
+  link.rel = 'noopener';
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  window.setTimeout(() => {
+    URL.revokeObjectURL(url);
+    link.remove();
+  }, 4000);
+  return files.length;
+}
+
+function describeSave(saved, subject) {
+  if (saved.via === 'host') return `${subject} → ${saved.dir}`;
+  return `${subject}：已下载为 ${saved.zip}（工作区写入未启用：${saved.hostError}）。重启应用后可直接写入工作区。`;
+}
+
+function stamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+/* ---------------- locale ---------------- */
+
+const zh = {
+  meta: {
+    title: '3D 导演台',
+    description:
+      '灰盒三维导演台：在画布上摆位构图、设置多个机位，一键导出 AI 参考图（深度 / 法线 / 边缘 / 物体分割）、相机参数、运镜轨迹与分镜稿。从左侧栏的「3D 导演台」图标进入，导出文件保存在工作区的 .dsh-3d-shots 目录。',
+  },
+  title: '3D 导演台',
+};
+
+const en = {
+  meta: {
+    title: '3D director console',
+    description:
+      'A greybox 3D staging console: block out a shot, set up several cameras, and export AI reference passes (depth, normal, edges, object segmentation) together with camera parameters, camera moves, and storyboard sheets. Open it from the "3D director" icon in the left sidebar; exports are written to the .dsh-3d-shots folder in the workspace.',
+  },
+  title: '3D director',
+};
+
+window.__ModuleLoader__.load({
+  id: ID,
+  factory(require) {
+    React = require('react');
+
+    function Icon(props) {
+      const size = (props && props.size) || 20;
+      return h(
+        'svg',
+        {
+          width: size,
+          height: size,
+          viewBox: '0 0 24 24',
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.7,
+          'aria-hidden': true,
+        },
+        h('path', { d: 'M3 8.5 12 3.5l9 5v7l-9 5-9-5z', strokeLinejoin: 'round' }),
+        h('path', { d: 'M3 8.5 12 13.5l9-5M12 13.5v7', strokeLinejoin: 'round' }),
+        h('circle', { cx: 17.6, cy: 15.6, r: 2.6 }),
+      );
+    }
+
+    return {
+      inject: ['slots', 'locale'],
+      apply(ctx) {
+        ctx.effect(() => ctx.locale.register('dsh-3d-director', 'zh', zh));
+        ctx.effect(() => ctx.locale.register('dsh-3d-director', 'zh-CN', zh));
+        ctx.effect(() => ctx.locale.register('dsh-3d-director', 'en', en));
+        const translate = ctx.locale.bind('dsh-3d-director');
+        const label = () => String(translate('title'));
+
+        ctx.slots.inject('sidebar.panellist', () =>
+          ctx.slots.register({ name: 'sidebar.panellist', id: 'dsh-3d-director', order: 25, label }, Icon),
+        );
+        ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'dsh-3d-director' }, Director));
+      },
+    };
+  },
+});

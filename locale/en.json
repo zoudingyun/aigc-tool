@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "3D director console",
+    "description": "A greybox 3D staging console: block out shots, frame multiple cameras, and export AI reference passes (depth, normal, edges, object segmentation), camera moves, and storyboard sheets.",
+    "detail": "docs/DETAIL.md"
+  }
+}

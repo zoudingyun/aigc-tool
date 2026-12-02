@@ -1,0 +1,11 @@
+{
+  "name": "d3d-build-tools",
+  "private": true,
+  "type": "module",
+  "description": "Build and test toolchain for the 3D director plugin. Never shipped at runtime.",
+  "scripts": {
+    "install-deps": "pnpm add -D three esbuild react react-dom playwright-core",
+    "build": "node build.mjs",
+    "test": "node test-all.mjs"
+  }
+}
