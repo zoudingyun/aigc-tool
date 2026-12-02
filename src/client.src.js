@@ -449,6 +449,125 @@ function cameraObject(def) {
   return cam;
 }
 
+/**
+ * A shot camera resolved at one time, honouring its animation tracks.
+ *
+ * Cameras are ordinary animated targets, but the render loop and every export used to read the
+ * stored static pose, so a keyframed camera move never showed up on screen and would never have
+ * appeared in a rendered sequence either.
+ */
+function sampledCamera(scene, def, time) {
+  if (!def) return null;
+  const sampled = sampleObjectTracks(scene, 'camera', def.id, time);
+  return Object.keys(sampled).length ? { ...def, ...sampled } : def;
+}
+
+/* Pick the best container/codec this browser will actually encode. */
+function pickVideoMime() {
+  const candidates = [
+    'video/mp4;codecs=avc1.42E01E',
+    'video/mp4;codecs=avc1',
+    'video/webm;codecs=vp9',
+    'video/webm;codecs=vp8',
+    'video/webm',
+  ];
+  for (const type of candidates) {
+    try {
+      if (window.MediaRecorder.isTypeSupported(type)) return type;
+    } catch {
+      /* fall through to the next candidate */
+    }
+  }
+  return '';
+}
+
+/**
+ * Pose every animated mesh and light in a scene at one instant.
+ *
+ * The viewport keeps meshes alive and updates them in place, but a sequence render has to walk
+ * time without React re-rendering between frames, so it drives the same three.js objects
+ * directly. Values come from the same sampler the viewport uses, so a rendered frame matches
+ * what the editor shows at that time.
+ */
+function applyAnimationAt(sc, scene, time) {
+  const meshes = new Map();
+  sc.traverse((node) => {
+    if (node.isMesh && node.userData && node.userData.id) meshes.set(node.userData.id, node);
+  });
+
+  for (const object of scene.objects) {
+    const mesh = meshes.get(object.id);
+    if (!mesh) continue;
+    const sampled = sampleObjectTracks(scene, 'object', object.id, time);
+    const pose = Object.keys(sampled).length ? { ...object, ...sampled } : object;
+
+    mesh.position.set(pose.pos[0], pose.pos[1], pose.pos[2]);
+    mesh.rotation.set(
+      ((pose.rot || [0, 0, 0])[0] * Math.PI) / 180,
+      ((pose.rot || [0, 0, 0])[1] * Math.PI) / 180,
+      ((pose.rot || [0, 0, 0])[2] * Math.PI) / 180,
+    );
+    const [sx, sy, sz] = objectScale(pose);
+    mesh.scale.set(sx, sy, sz);
+
+    const opacity = typeof pose.opacity === 'number' ? pose.opacity : 1;
+    mesh.traverse((child) => {
+      if (!child.isMesh || !child.material) return;
+      child.material.opacity = opacity;
+      child.material.transparent = opacity < 1;
+      child.material.needsUpdate = true;
+    });
+  }
+
+  const light = sc.userData.key;
+  if (light) {
+    const lightAnim = sampleObjectTracks(scene, 'light', 'light', time);
+    const azimuth = lightAnim.light ? lightAnim.light[0] : scene.light.azimuth;
+    const el = (scene.light.elevation * Math.PI) / 180;
+    const az = (azimuth * Math.PI) / 180;
+    light.position.set(Math.cos(el) * Math.sin(az) * 12, Math.sin(el) * 12, Math.cos(el) * Math.cos(az) * 12);
+    light.intensity = scene.light.intensity;
+  }
+}
+
+/* One animation frame, even when the tab is throttled: the recorder needs a fresh surface. */
+function nextFrame() {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    requestAnimationFrame(finish);
+    // A backgrounded window may never paint, so fall back to a timer tied to a frame budget.
+    setTimeout(finish, 40);
+  });
+}
+
+/**
+ * Hold each rendered frame for at least one frame's worth of wall-clock time.
+ *
+ * MediaRecorder samples a canvas stream on its own schedule. Pacing the loop with
+ * requestAnimationFrame alone rendered 12 frames in ~200 ms, so at 12 fps the recorder's
+ * sampling window ended before it took a single frame and the file came out with no picture.
+ * Waiting the real duration is what makes the output correct; it also means a render takes
+ * about as long as the clip plays.
+ */
+async function paceFrame(fps) {
+  await nextFrame();
+  await new Promise((resolve) => setTimeout(resolve, Math.ceil(1000 / fps)));
+}
+
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error || new Error('无法读取编码结果'));
+    reader.readAsDataURL(blob);
+  });
+}
+
 /* Only scenery that must not appear in a reference pass; lights must stay visible. */
 function grab(renderer, scene, camera, width, height, hideInPass) {
   const prevAspect = camera.aspect;
@@ -1167,7 +1286,13 @@ function Director() {
     return () => window.removeEventListener('keydown', onKey);
   }, [undo]);
 
-  const activeCamera = scene.cameras.find((c) => c.id === scene.activeCamera) || scene.cameras[0] || null;
+  /*
+   * The active camera shown in the inspector is sampled at the playhead, for the same reason
+   * the selected object is: an animated camera must report the pose the viewport is drawing,
+   * not the stored constant. Writes still go through patchCamera onto the track.
+   */
+  const activeCameraBase = scene.cameras.find((c) => c.id === scene.activeCamera) || scene.cameras[0] || null;
+  const activeCamera = sampledCamera(scene, activeCameraBase, time);
 
   /* Playback: one requestAnimationFrame loop drives the playhead from the clock. */
   React.useEffect(() => {
@@ -1194,7 +1319,8 @@ function Director() {
 
   const camFor = () => {
     const s = stateRef.current;
-    const def = s.cameras.find((c) => c.id === s.activeCamera) || s.cameras[0];
+    const base = s.cameras.find((c) => c.id === s.activeCamera) || s.cameras[0];
+    const def = sampledCamera(s, base, timeRef.current);
     return viewRef.current === 'cam' && def ? cameraObject(def) : freeCamRef.current;
   };
 
@@ -1322,7 +1448,7 @@ function Director() {
       applySize(w, hgt);
 
       const s = stateRef.current;
-      const def = s.cameras.find((c) => c.id === s.activeCamera) || s.cameras[0];
+      const def = sampledCamera(s, s.cameras.find((c) => c.id === s.activeCamera) || s.cameras[0], timeRef.current);
       const camView = viewRef.current === 'cam' && def;
 
       if (camView) {
@@ -2220,7 +2346,7 @@ function Director() {
       const longEdge = Number(resolution) || 1024;
       const width = round8(longEdge);
       const height = round8(width / (activeCamera.aspect || 1.7778));
-      const cam = cameraObject({ ...activeCamera, aspect: width / height });
+      const cam = cameraObject({ ...sampledCamera(scene, activeCamera, time), aspect: width / height });
       const helpers = helpersRef.current;
 
       tmp = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
@@ -2370,7 +2496,7 @@ function Director() {
       const cells = [];
       for (const def of scene.cameras) {
         const ch = round8(cw / (def.aspect || 1.7778));
-        const cam = cameraObject({ ...def, aspect: cw / ch });
+        const cam = cameraObject({ ...sampledCamera(scene, def, time), aspect: cw / ch });
         const tmp = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
         tmp.setPixelRatio(1);
         tmp.setSize(cw, ch, false);
@@ -2400,6 +2526,152 @@ function Director() {
     } catch (error) {
       setStatus({ text: `分镜导出失败：${(error && error.message) || error}`, bad: true });
     } finally {
+      exportingRef.current = false;
+      setBusy('');
+    }
+  }
+
+  /*
+   * Render an animated sequence to a video file.
+   *
+   * The browser can encode video itself, so this needs no host support and no ffmpeg: frames
+   * are drawn one at a time onto a canvas, captured with captureStream(), and muxed by
+   * MediaRecorder. Frames are paced by hand rather than by the wall clock, so a slow machine
+   * produces the same video — just takes longer.
+   */
+  async function exportVideo() {
+    const renderer = rendererRef.current;
+    const sc = sceneRef.current;
+    if (!activeCamera) {
+      setStatus({ text: '当前没有可用的机位，无法渲染视频。请先在左侧新建机位。', bad: true });
+      return;
+    }
+    if (!renderer || !sc) {
+      setStatus({ text: '三维视图尚未就绪，请稍后重试。', bad: true });
+      return;
+    }
+    if (typeof window.MediaRecorder !== 'function') {
+      setStatus({ text: '当前浏览器不支持视频录制（MediaRecorder）。', bad: true });
+      return;
+    }
+
+    const fps = Math.max(1, Math.min(60, Math.round(scene.fps || 30)));
+    const duration = Math.max(0.5, scene.duration || 5);
+    const totalFrames = Math.max(2, Math.round(duration * fps));
+    const longEdge = Number(resolution) || 1024;
+    const width = round8(longEdge);
+    const height = round8(width / (activeCamera.aspect || 1.7778));
+
+    const mime = pickVideoMime();
+    if (!mime) {
+      setStatus({ text: '当前浏览器没有可用的视频编码器。', bad: true });
+      return;
+    }
+
+    setBusy('video');
+    exportingRef.current = true;
+    const savedBackground = sc.background;
+    const helpers = helpersRef.current;
+    let tmp = null;
+    let frameEl = null;
+
+    try {
+      tmp = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
+      tmp.setPixelRatio(1);
+      tmp.setSize(width, height, false);
+
+      /*
+       * Frames are composed on this canvas rather than reading the WebGL one, because
+       * captureStream needs a stable surface and the canvas must outlive each individual
+       * render call.
+       *
+       * It has to be attached to the document: a detached canvas produces a stream that emits
+       * nothing, and MediaRecorder then writes a container with zero frames (a ~100-byte file
+       * that looks like a successful recording). It is positioned off-screen so the throwaway
+       * surface never shows.
+       */
+      const frame = document.createElement('canvas');
+      frame.width = width;
+      frame.height = height;
+      frame.style.cssText = 'position:fixed;left:-10000px;top:0;pointer-events:none;';
+      document.body.appendChild(frame);
+      frameEl = frame;
+      const ctx = frame.getContext('2d');
+
+      const stream = frame.captureStream(fps);
+      const chunks = [];
+      const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8_000_000 });
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size) chunks.push(event.data);
+      };
+      const stopped = new Promise((resolve) => {
+        recorder.onstop = resolve;
+      });
+      recorder.start(100);
+
+      for (let i = 0; i < totalFrames; i += 1) {
+        // Sample at t=0 for the first frame and at the very end for the last, so the motion
+        // spans the whole duration instead of stopping one frame short.
+        const t = (i / (totalFrames - 1)) * duration;
+
+        // Objects and lights, then the camera, at this instant.
+        applyAnimationAt(sc, scene, t);
+        const def = sampledCamera(scene, activeCamera, t);
+        const cam = cameraObject({ ...def, aspect: width / height });
+
+        const shot = grab(tmp, sc, cam, width, height, helpers);
+        ctx.drawImage(shot, 0, 0);
+
+        /*
+         * The recorder samples the stream on its own schedule, so each frame must occupy the
+         * surface for its real duration or the file ends up empty.
+         */
+        // eslint-disable-next-line no-await-in-loop
+        await paceFrame(fps);
+
+        if (i % 5 === 0) {
+          setStatus({ text: `正在渲染视频… ${i + 1}/${totalFrames} 帧`, bad: false });
+        }
+      }
+
+      // Let the sampler pick up the final frame before closing the file.
+      // eslint-disable-next-line no-await-in-loop
+      await paceFrame(fps);
+      recorder.stop();
+      await stopped;
+
+      const blob = new Blob(chunks, { type: mime });
+      if (!blob.size || blob.size < 1024) throw new Error('编码结果为空，浏览器可能拒绝了对该画布的录制');
+
+      const extension = mime.includes('mp4') ? 'mp4' : 'webm';
+      const dataUrl = await blobToDataUrl(blob);
+      const meta = {
+        camera: activeCamera.name,
+        resolution: { width, height },
+        fps,
+        frames: totalFrames,
+        duration,
+        mimeType: mime,
+        units: scene.units,
+        generatedAt: new Date().toISOString(),
+      };
+      const saved = await saveFiles(`${slug(activeCamera.name)}-move-${stamp()}`, [
+        { name: `preview.${extension}`, dataUrl },
+        { name: 'render.json', text: JSON.stringify(meta, null, 2) },
+        { name: 'scene.json', text: JSON.stringify(scene, null, 2) },
+      ]);
+      setLastDir(saved.via === 'host' ? saved.dir : `${saved.zip}（浏览器下载）`);
+      setStatus({
+        text: describeSave(saved, `已渲染 ${totalFrames} 帧视频（${fps}fps，${duration}s）`),
+        bad: saved.via !== 'host',
+      });
+    } catch (error) {
+      setStatus({ text: `视频渲染失败：${(error && error.message) || error}`, bad: true });
+    } finally {
+      sc.background = savedBackground;
+      if (tmp) tmp.dispose();
+      // The off-screen surface is scratch space; leaving it behind would accumulate one per render.
+      if (frameEl && frameEl.parentNode) frameEl.parentNode.removeChild(frameEl);
       exportingRef.current = false;
       setBusy('');
     }
@@ -2617,6 +2889,11 @@ function Director() {
         { className: 'group' },
         h('button', { onClick: saveScene, disabled: !!busy }, '保存场景'),
         h('button', { onClick: exportStoryboard, disabled: !!busy }, '分镜'),
+        h(
+          'button',
+          { onClick: exportVideo, disabled: !!busy, title: '按时间轴逐帧渲染成视频' },
+          busy === 'video' ? '渲染中…' : '导出视频',
+        ),
         h('button', { className: 'primary', onClick: exportPasses, disabled: !!busy }, '导出参考图'),
         h(
           'button',

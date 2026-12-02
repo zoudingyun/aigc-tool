@@ -28,6 +28,7 @@ const suites = [
   ['timecode and transport line', 'timecode.test.mjs'],
   ['editing animated properties', 'animated-edit.test.mjs'],
   ['keyframe recording', 'keyframing.test.mjs'],
+  ['video sequence render', 'video.test.mjs'],
   ['motion path editing', 'path.test.mjs'],
   ['trajectory and storyboard', 'ui3.test.mjs'],
   ['toolbar layout', 'layout.test.mjs'],
