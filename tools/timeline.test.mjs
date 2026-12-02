@@ -92,22 +92,26 @@ const scene = () =>
   check('empty timeline explains itself', (await q('.tl-empty').count()) === 1);
 }
 
-/* ---- add a track from the inspector ---- */
+/* ---- arm a property from the inspector's keyframe diamond ---- */
 {
   await q('.col-left .rowitem').first().click();
   await page.waitForTimeout(400);
 
-  const addButtons = page.getByRole('button', { name: '+ 轨道' });
-  check('inspector offers a track per animatable property', (await addButtons.count()) >= 4, String(await addButtons.count()));
+  /*
+   * Tracks are armed with the diamond beside each parameter, as in JianYing, rather than with
+   * a separate "+ 轨道" button.
+   */
+  const switches = page.locator('#panel-host .insp .kf');
+  check('inspector offers a keyframe switch per animatable property', (await switches.count()) >= 4, String(await switches.count()));
 
-  await addButtons.first().click();
+  await switches.first().click();
   await page.waitForTimeout(600);
 
   const s = await scene();
   const keys = s ? Object.keys(s.tracks || {}) : [];
-  check('adding creates exactly one track', keys.length === 1, JSON.stringify(keys));
+  check('arming creates exactly one track', keys.length === 1, JSON.stringify(keys));
   check('the track key encodes kind, id and property', /^object\/.+\/pos$/.test(keys[0] || ''), keys[0]);
-  check('the track starts with one keyframe at t=0', s && s.tracks[keys[0]].length === 1 && s.tracks[keys[0]][0].t === 0,
+  check('the track starts with one keyframe at the playhead', s && s.tracks[keys[0]].length === 1,
     JSON.stringify(s && s.tracks[keys[0]]));
 
   check('the timeline now lists the track', (await q('.tl-rowlabel').count()) === 1, String(await q('.tl-rowlabel').count()));

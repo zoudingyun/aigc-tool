@@ -132,8 +132,8 @@ await page.waitForTimeout(300);
   check('free view shows the "export uses which camera" notice', notice === 1, String(notice));
 
   const before = await page.evaluate(() => {
-    const inputs = [...document.querySelectorAll('#panel-host .insp .field')].find((f) =>
-      f.querySelector('label')?.textContent?.includes('位置'),
+    const inputs = [...document.querySelectorAll('#panel-host .insp .vec-field')].find((f) =>
+      f.querySelector('b')?.textContent?.includes('位置'),
     );
     return inputs ? [...inputs.querySelectorAll('input')].map((i) => i.value) : null;
   });
@@ -146,8 +146,8 @@ await page.waitForTimeout(300);
   await q('.adoptbar button').click();
   await page.waitForTimeout(300);
   const after = await page.evaluate(() => {
-    const inputs = [...document.querySelectorAll('#panel-host .insp .field')].find((f) =>
-      f.querySelector('label')?.textContent?.includes('位置'),
+    const inputs = [...document.querySelectorAll('#panel-host .insp .vec-field')].find((f) =>
+      f.querySelector('b')?.textContent?.includes('位置'),
     );
     return inputs ? [...inputs.querySelectorAll('input')].map((i) => i.value) : null;
   });

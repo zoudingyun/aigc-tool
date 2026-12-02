@@ -657,7 +657,10 @@ const CSS = `
 .d3d .tl-empty{padding:12px 10px;font-size:11px;line-height:1.6;color:var(--text-faint)}
 
 /* ---------- inspector ---------- */
-.d3d .insp section{padding:6px 8px;border-bottom:1px solid #2f2f2f}
+.d3d .insp section{padding:6px 8px 6px 8px;border-bottom:1px solid #2f2f2f}
+/* The keyframe diamond sits at the right edge of a row, so leave it a gutter. */
+.d3d .field{padding-right:2px}
+.d3d .vec-row{padding-right:2px}
 .d3d .insp h3{margin:0 0 5px;font-size:10px;font-weight:600;letter-spacing:.05em;color:var(--text-faint);display:flex;align-items:center;gap:4px}
 .d3d .field{display:flex;align-items:center;gap:5px;margin-bottom:3px;min-width:0}
 .d3d .field>label{width:54px;flex:0 0 54px;font-size:11px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -681,7 +684,7 @@ const CSS = `
 .d3d .vec-axis.ax-x i{color:#e05a5a}
 .d3d .vec-axis.ax-y i{color:#7fb54a}
 .d3d .vec-axis.ax-z i{color:#4a8ad4}
-.d3d .vec-row>input{width:100%;min-width:0;text-align:right;font-size:11px;padding:2px 5px}
+.d3d .vec-row>input{flex:1;min-width:0;text-align:right;font-size:11px;padding:2px 5px}
 .d3d .empty{padding:12px 8px;color:var(--text-faint);font-size:11px;line-height:1.6}
 .d3d .note{margin:5px 0 0;font-size:10px;line-height:1.5;color:var(--text-faint)}
 .d3d .addrow{display:flex;flex-wrap:wrap;gap:3px;margin-top:5px}
@@ -696,6 +699,28 @@ const CSS = `
 .d3d .lightbox{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.85);display:flex;align-items:center;justify-content:center;cursor:zoom-out}
 .d3d .lightbox img{max-width:92vw;max-height:92vh}
 .d3d .rename{width:100%;padding:1px 3px;font:inherit}
+
+/* ---------- keyframe switch ---------- */
+/*
+ * The diamond beside an animatable parameter, as JianYing and Premiere/AE draw it:
+ * hollow when the property is constant, outlined when recording is armed, filled when a
+ * keyframe sits under the playhead.
+ */
+.d3d .kf{flex:0 0 14px;width:14px;height:14px;padding:0;display:flex;align-items:center;justify-content:center;background:none;border:0;cursor:pointer;opacity:.75}
+.d3d .kf:hover{opacity:1}
+.d3d .kf>i{display:block;width:7px;height:7px;transform:rotate(45deg);border:1px solid #7d7d7d;background:transparent;border-radius:1px}
+.d3d .kf:hover>i{border-color:#b9b9b9}
+.d3d .kf.armed>i{border-color:#6fa8e0;background:rgba(111,168,224,.22)}
+.d3d .kf.at-key>i{border-color:#4d9bf5;background:#4d9bf5}
+.d3d .kf:focus-visible{outline:1px solid var(--sel);outline-offset:1px}
+@media (prefers-color-scheme: light){
+  .d3d .kf>i{border-color:#8a8a8a}
+  .d3d .kf:hover>i{border-color:#555}
+  .d3d .kf.armed>i{border-color:#2f6fae;background:rgba(47,111,174,.18)}
+  .d3d .kf.at-key>i{border-color:#2f6fae;background:#2f6fae}
+}
+/* A parameter row whose property is animated gets a subtle marker, as in JianYing. */
+.d3d .vec-field.animated .vec-axis b,.d3d .field.animated>label{color:#8fc0ee}
 
 /* Shown over the panel while the real work happens in the detached window. */
 .d3d .detach-mask{position:absolute;inset:0;z-index:40;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(12,15,19,.78);backdrop-filter:blur(2px);cursor:not-allowed}
@@ -905,6 +930,38 @@ function NumberInput({ value, step, axis, onCommit }) {
       }
     },
   });
+}
+
+/**
+ * The keyframe switch shown beside every animatable parameter.
+ *
+ * This is the interaction JianYing and Premiere/AE share: a diamond (or stopwatch) per
+ * property that arms keyframe recording. Clicking it ON immediately stores the current value
+ * at the playhead — the anchor keyframe — and from then on any edit to that property writes a
+ * keyframe at the playhead instead of changing a constant.
+ *
+ * Three visual states, mirroring what those editors show:
+ *   off          hollow grey   — the property is constant
+ *   armed        hollow blue   — recording is on, but no key at this time
+ *   on-key       filled blue   — a keyframe exists at the playhead
+ */
+function KeySwitch({ h, active, atKey, onClick, title }) {
+  const state = atKey ? 'at-key' : active ? 'armed' : '';
+  return h(
+    'button',
+    {
+      type: 'button',
+      className: `kf ${state}`.trim(),
+      onClick: (event) => {
+        event.stopPropagation();
+        onClick();
+      },
+      title,
+      'aria-pressed': active,
+      'aria-label': title,
+    },
+    h('i', null),
+  );
 }
 
 function Director() {
@@ -1574,23 +1631,31 @@ function Director() {
       const id = target && target.userData ? target.userData.id : null;
       if (!id) return;
       const nextScale = [round(target.scale.x), round(target.scale.y), round(target.scale.z)];
-      setScene((s) => ({
-        ...s,
-        objects: s.objects.map((o) =>
-          o.id === id
-            ? {
-                ...o,
-                pos: [round(target.position.x), round(target.position.y), round(target.position.z)],
-                rot: [
-                  round((target.rotation.x * 180) / Math.PI),
-                  round((target.rotation.y * 180) / Math.PI),
-                  round((target.rotation.z * 180) / Math.PI),
-                ],
-                scale: nextScale,
-              }
-            : o,
-        ),
-      }));
+      const at = timeRef.current;
+      setScene((s) => {
+        const moved = {
+          pos: [round(target.position.x), round(target.position.y), round(target.position.z)],
+          rot: [
+            round((target.rotation.x * 180) / Math.PI),
+            round((target.rotation.y * 180) / Math.PI),
+            round((target.rotation.z * 180) / Math.PI),
+          ],
+          scale: nextScale,
+        };
+        let next = {
+          ...s,
+          objects: s.objects.map((o) => (o.id === id ? { ...o, ...moved } : o)),
+        };
+        /*
+         * Dragging a handle is editing the parameter, so an armed property records a keyframe
+         * here exactly as a typed value does. The gizmo moves all three at once, so only the
+         * armed ones are written.
+         */
+        for (const propKey of ['pos', 'rot', 'scale']) {
+          next = writeAnimated(next, 'object', id, propKey, moved[propKey], at) || next;
+        }
+        return next;
+      });
     });
 
     gizmo.addEventListener('mouseUp', () => {
@@ -1805,7 +1870,7 @@ function Director() {
           objects: s.objects.map((o) => (o.id === drag.id ? { ...o, pos: [x, o.pos[1], z] } : o)),
         };
         // An animated object is drawn from its track: write there or the move is undone.
-        nextState = writeAnimated(nextState, drag.id, 'pos', [x, current.pos[1], z], at) || nextState;
+        nextState = writeAnimated(nextState, 'object', drag.id, 'pos', [x, current.pos[1], z], at) || nextState;
         return nextState;
       });
     };
@@ -1833,6 +1898,52 @@ function Director() {
     // Rebind after a detach round-trip: the canvas element is recreated with the stage.
   }, [fatal, detached]);
 
+  /*
+   * Arming a property for keyframe recording — the diamond next to each parameter.
+   *
+   * Turning it ON stores the property's current value as a keyframe at the playhead, which is
+   * the anchor every animation needs; without it the first edit would have nothing to
+   * interpolate from. Turning it OFF deletes the whole track, matching how these editors
+   * treat the switch as "this property is animated".
+   */
+  const keyframeSwitch = (kind, item, prop) => {
+    const trackPath = trackKey(kind, item.id, prop.key);
+    const track = (scene.tracks && scene.tracks[trackPath]) || [];
+    const active = track.length > 0;
+    const atKey = active && track.some((k) => Math.abs(k.t - time) < 1e-3);
+    const label = `${prop.label}${active ? '（已开启关键帧记录）' : '（关闭中）'}`;
+
+    return h(KeySwitch, {
+      h,
+      active,
+      atKey,
+      title: active
+        ? atKey
+          ? `${label} · 当前时刻已有关键帧，点击可移除整条轨道`
+          : `${label} · 点此在当前时刻打关键帧，或直接改数值自动打点`
+        : `${label} · 点击开启，立即在当前时刻打第一个关键帧`,
+      onClick: () => {
+        if (active) {
+          edit((s) => {
+            const next = { ...(s.tracks || {}) };
+            delete next[trackPath];
+            return { ...s, tracks: next };
+          });
+          setStatus({ text: `已关闭「${item.name}」的${prop.label}关键帧记录`, bad: false });
+          return;
+        }
+        edit((s) => ({
+          ...s,
+          tracks: {
+            ...(s.tracks || {}),
+            [trackPath]: [{ t: time, v: prop.read(item), ease: 'easeInOut' }],
+          },
+        }));
+        setStatus({ text: `已开启「${item.name}」的${prop.label}关键帧记录，改参数会自动打点`, bad: false });
+      },
+    });
+  };
+
   const addAnimTrack = (kind, item, prop) => {
     const key = trackKey(kind, item.id, prop.key);
     if (scene.tracks && scene.tracks[key]) return;
@@ -1854,27 +1965,49 @@ function Director() {
    * The write must land on the keyframe under the playhead instead: replace the key at that
    * time, or insert one, which is also what an editor does when you move an animated object.
    */
-  const writeAnimated = (objects, id, propKey, value, timeAt) => {
-    const key = trackKey('object', id, propKey);
-    const track = objects.tracks && objects.tracks[key];
+  /*
+   * The single write path for every editable value.
+   *
+   * An armed property must record a keyframe at the playhead whenever its value changes —
+   * that is the whole contract of the diamond switch, and it has to hold no matter which
+   * control moved the value: a typed field, a gizmo drag, the toolbar, a track edit.
+   * Centralising it here is what makes that true; scattering the rule across call sites is
+   * how a property ends up changing a constant while its switch claims to be recording.
+   */
+  const writeAnimated = (state, kind, id, propKey, value, timeAt) => {
+    const key = trackKey(kind, id, propKey);
+    const track = state.tracks && state.tracks[key];
     if (!track || !track.length) return null;
     const next = upsertKeyframe(track, timeAt, value);
-    return { ...objects, tracks: { ...objects.tracks, [key]: next } };
+    return { ...state, tracks: { ...state.tracks, [key]: next } };
   };
 
-  const patchObject = (id, patch) =>
+  /** Properties that carry a value in the patch and can be keyframed. */
+  const PATCHABLE = {
+    object: ['pos', 'rot', 'scale', 'opacity', 'tone'],
+    camera: ['pos', 'target', 'fov'],
+    light: ['light'],
+  };
+
+  const patchEntity = (kind, id, patch) =>
     edit((s) => {
-      let next = { ...s, objects: s.objects.map((o) => (o.id === id ? { ...o, ...patch } : o)) };
-      // Route animated properties onto the track as well, so the change survives the frame.
+      const listKey = kind === 'object' ? 'objects' : kind === 'camera' ? 'cameras' : null;
+      let next = s;
+      if (kind === 'light') {
+        next = { ...s, light: { ...s.light, ...patch } };
+      } else {
+        next = { ...s, [listKey]: s[listKey].map((item) => (item.id === id ? { ...item, ...patch } : item)) };
+      }
+      // An armed property records a keyframe here, so the change survives the next frame.
       for (const [propKey, value] of Object.entries(patch)) {
-        if (propKey === 'pos' || propKey === 'rot' || propKey === 'scale') {
-          next = writeAnimated(next, id, propKey, value, time) || next;
-        }
+        if (!PATCHABLE[kind].includes(propKey)) continue;
+        next = writeAnimated(next, kind, kind === 'light' ? 'light' : id, propKey, value, time) || next;
       }
       return next;
     });
-  const patchCamera = (id, patch) =>
-    edit((s) => ({ ...s, cameras: s.cameras.map((c) => (c.id === id ? { ...c, ...patch } : c)) }));
+
+  const patchObject = (id, patch) => patchEntity('object', id, patch);
+  const patchCamera = (id, patch) => patchEntity('camera', id, patch);
 
   /*
    * Numbering follows the highest existing index so deleting a row cannot cause duplicates.
@@ -2297,23 +2430,44 @@ function Director() {
       })()
     : null;
 
-  const numField = (label, value, onChange, step) =>
+  /*
+   * Parameter rows carry their keyframe switch on the right, the way JianYing and Premiere
+   * put the diamond beside each property. `anim` is optional so non-animatable rows (size,
+   * aspect ratio) simply render without one.
+   */
+  /* Look up an animatable property by key, so rows can pass it to the switch helper. */
+  const animFor = (kind, item, propKey) => {
+    const prop = (ANIMATABLE[kind] || []).find((p) => p.key === propKey);
+    if (!prop) return null;
+    const trackPath = trackKey(kind, item.id, prop.key);
+    const track = (scene.tracks && scene.tracks[trackPath]) || [];
+    return {
+      active: track.length > 0,
+      node: keyframeSwitch(kind, item, prop),
+    };
+  };
+
+  const numField = (label, value, onChange, step, anim) =>
     h(
       'div',
-      { className: 'field', key: label },
+      { className: `field${anim && anim.active ? ' animated' : ''}`, key: label },
       h('label', null, label),
       h(NumberInput, { value: Number.isFinite(value) ? value : 0, step: step || 0.1, onCommit: onChange }),
+      anim ? anim.node : null,
     );
 
   /*
    * Blender stacks transform axes as one row per axis: a bold label on the first row, the axis
    * letter alone beneath it, and the value right-aligned with its unit. Three boxes squeezed
    * onto one line stretches each to an unreadable width, so the stack is the honest layout.
+   *
+   * The keyframe switch sits on the first row of the group, matching how these editors show
+   * one switch per property rather than one per axis.
    */
-  const tripleField = (label, arr, onChange, step) =>
+  const tripleField = (label, arr, onChange, step, anim) =>
     h(
       'div',
-      { className: 'vec-field', key: label },
+      { className: `vec-field${anim && anim.active ? ' animated' : ''}`, key: label },
       ['X', 'Y', 'Z'].map((axis, i) =>
         h(
           'div',
@@ -2334,6 +2488,7 @@ function Director() {
               onChange(copy);
             },
           }),
+          i === 0 && anim ? anim.node : null,
         ),
       ),
     );
@@ -2661,14 +2816,14 @@ function Director() {
                     })
                   : sel.name,
               ),
-              tripleField('位置', sel.pos, (v) => patchObject(sel.id, { pos: v })),
-              tripleField('旋转°', sel.rot, (v) => patchObject(sel.id, { rot: v }), 15),
+              tripleField('位置', sel.pos, (v) => patchObject(sel.id, { pos: v }), undefined, animFor('object', sel, 'pos')),
+              tripleField('旋转°', sel.rot, (v) => patchObject(sel.id, { rot: v }), 15, animFor('object', sel, 'rot')),
               sel.kind === 'mannequin'
                 ? numField('缩放', objectScale(sel)[0], (v) => {
                     const s = Math.max(0.05, v);
                     patchObject(sel.id, { scale: [s, s, s] });
-                  }, 0.05)
-                : tripleField('缩放', objectScale(sel), (v) => patchObject(sel.id, { scale: v }), 0.05),
+                  }, 0.05, animFor('object', sel, 'scale'))
+                : tripleField('缩放', objectScale(sel), (v) => patchObject(sel.id, { scale: v }), 0.05, animFor('object', sel, 'scale')),
               sel.kind === 'box' ? tripleField('尺寸', sel.size, (v) => patchObject(sel.id, { size: v })) : null,
               sel.kind === 'mannequin' &&
                 h(
@@ -2681,7 +2836,7 @@ function Director() {
                     POSES.map(([value, text]) => h('option', { key: value, value }, text)),
                   ),
                 ),
-              numField('透明度', sel.opacity ?? 1, (v) => patchObject(sel.id, { opacity: Math.max(0, Math.min(1, v)) }), 0.05),
+              numField('透明度', sel.opacity ?? 1, (v) => patchObject(sel.id, { opacity: Math.max(0, Math.min(1, v)) }), 0.05, animFor('object', sel, 'opacity')),
               h(
                 'div',
                 { className: 'addrow' },
@@ -2697,32 +2852,11 @@ function Director() {
                   '删除对象',
                 ),
               ),
-              h('h3', { style: { marginTop: 12 } }, '动画轨道'),
-              ANIMATABLE.object.map((prop) => {
-                const key = trackKey('object', sel.id, prop.key);
-                const on = !!(scene.tracks && scene.tracks[key]);
-                return h(
-                  'div',
-                  { className: 'field', key: prop.key },
-                  h('label', null, prop.label),
-                  on
-                    ? h(
-                        'button',
-                        {
-                          className: 'tiny',
-                          title: '移除这条轨道及其全部关键帧',
-                          onClick: () =>
-                            edit((s) => {
-                              const next = { ...(s.tracks || {}) };
-                              delete next[key];
-                              return { ...s, tracks: next };
-                            }),
-                        },
-                        '有轨道 · 移除',
-                      )
-                    : h('button', { className: 'tiny', onClick: () => addAnimTrack('object', sel, prop) }, '+ 轨道'),
-                );
-              }),
+              /*
+               * No separate "tracks" block: the diamond beside each parameter above already
+               * arms and disarms that property, which is how JianYing presents it. A second
+               * set of buttons for the same thing was redundant and let the two disagree.
+               */
             )
           : h('div', { className: 'empty' }, '在画布或左侧列表中选择一个对象。'),
         activeCamera &&
@@ -2742,7 +2876,7 @@ function Director() {
                   })
                 : '机位 · ' + activeCamera.name,
             ),
-            numField('视场角', activeCamera.fov, (v) => patchCamera(activeCamera.id, { fov: Math.min(120, Math.max(8, v)) }), 1),
+            numField('视场角', activeCamera.fov, (v) => patchCamera(activeCamera.id, { fov: Math.min(120, Math.max(8, v)) }), 1, animFor('camera', activeCamera, 'fov')),
             h(
               'div',
               { className: 'field' },
@@ -2753,8 +2887,8 @@ function Director() {
                 ASPECTS.map(([n, v]) => h('option', { key: n, value: String(v) }, n)),
               ),
             ),
-            tripleField('位置', activeCamera.pos, (v) => patchCamera(activeCamera.id, { pos: v })),
-            tripleField('朝向点', activeCamera.target, (v) => patchCamera(activeCamera.id, { target: v })),
+            tripleField('位置', activeCamera.pos, (v) => patchCamera(activeCamera.id, { pos: v }), undefined, animFor('camera', activeCamera, 'pos')),
+            tripleField('朝向点', activeCamera.target, (v) => patchCamera(activeCamera.id, { target: v }), undefined, animFor('camera', activeCamera, 'target')),
             h(
               'div',
               { className: 'addrow' },
