@@ -182,6 +182,9 @@ await page.waitForTimeout(700);
 {
   await page.locator('#panel-host .col-left .rowitem').first().click();
   await page.waitForTimeout(500);
+  // Appearance lives in its own tab now, so open it before looking for the colour control.
+  await page.getByRole('button', { name: '外观', exact: true }).click();
+  await page.waitForTimeout(300);
   const changed = await page.evaluate(async () => {
     const input = document.querySelector('#panel-host .col-right .swatch');
     if (!input) return { found: false };

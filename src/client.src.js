@@ -24,7 +24,11 @@ const round8 = (value) => Math.max(8, Math.round(value / 8) * 8);
 const DEG = 180 / Math.PI;
 const RAD = Math.PI / 180;
 
-const TONES = [0xb8c4d2, 0x9fb0c2, 0xc9b8a8, 0xa8c1b6];
+/*
+ * Greybox palette. Warm-neutral rather than cool blue, because the scene is meant to read as
+ * clay under studio light rather than as a technical diagram.
+ */
+const TONES = [0xd6cfc6, 0xbfc6cc, 0xd8c9b8, 0xc2ccc0];
 const POSES = [
   ['stand', '站立'],
   ['walk', '行走'],
@@ -890,7 +894,9 @@ const CSS = `
 .d3d .tl-menu button{justify-content:flex-start;text-align:left;border:0;background:transparent;padding:4px 8px;border-radius:2px;font-size:11px}
 .d3d .tl-menu button:hover{background:var(--sel);color:#fff}
 .d3d .tl-menu button.danger{color:#ff7676}
-.d3d .tl-empty{padding:12px 10px;font-size:11px;line-height:1.6;color:var(--text-faint)}
+/* An empty timeline should teach, not just report emptiness. */
+.d3d .tl-empty{display:flex;flex-direction:column;gap:4px;padding:16px 12px;font-size:11px;line-height:1.6;color:var(--text-faint)}
+.d3d .tl-empty strong{font-size:12px;font-weight:600;color:var(--text-dim)}
 
 /* ---------- inspector ---------- */
 .d3d .insp section{padding:6px 8px 6px 8px;border-bottom:1px solid #2f2f2f}
@@ -935,6 +941,13 @@ const CSS = `
 .d3d .lightbox{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.85);display:flex;align-items:center;justify-content:center;cursor:zoom-out}
 .d3d .lightbox img{max-width:92vw;max-height:92vh}
 .d3d .rename{width:100%;padding:1px 3px;font:inherit}
+
+/* ---------- inspector tabs ---------- */
+/* A quiet segmented control: parameters are grouped so the inspector is not one long list. */
+.d3d .tabs{display:flex;gap:2px;padding:3px;margin:6px 8px 10px;border-radius:var(--radius-sm);background:var(--bg-field)}
+.d3d .tabs button{flex:1;padding:5px 0;font-size:11px;font-weight:500;background:transparent;color:var(--text-dim);border-radius:5px}
+.d3d .tabs button:hover{background:var(--bg-control-hover);color:var(--text)}
+.d3d .tabs button.on{background:var(--bg-control);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.14)}
 
 /* ---------- export destination ---------- *//* Sits under the project tree: a project-level setting, not a per-action one. */
 .d3d .exportdir{display:flex;align-items:center;gap:5px;padding:6px 8px;border-top:1px solid #2f2f2f}
@@ -1010,7 +1023,7 @@ const CSS = `
  * Values are pixel sizes for the side columns and a pixel height for the timeline.
  */
 const LAYOUT_KEY = 'dsh-3d-director/layout/v1';
-const LAYOUT_DEFAULT = { left: 210, right: 248, timeline: 172 };
+const LAYOUT_DEFAULT = { left: 232, right: 300, timeline: 168 };
 
 function loadLayout() {
   try {
@@ -1251,9 +1264,17 @@ function Director() {
     }
   }, [exportDir]);
   const [gizmoMode, setGizmoMode] = React.useState('translate');
+  /*
+   * Inspector tabs. Properties are grouped by what they do rather than listed in one long
+   * column, so the panel stops being a wall of numbers. `selectedTab` is per selection so
+   * switching objects keeps the group you were looking at.
+   */
+  const [inspectorTab, setInspectorTab] = React.useState('transform');
   const [time, setTime] = React.useState(0);
   const [playing, setPlaying] = React.useState(false);
   const [showTimeline, setShowTimeline] = React.useState(true);
+  // Left rail can be hidden to give the stage the whole width, as editors do.
+  const [showLeft, setShowLeft] = React.useState(true);
   // Detached mode renders the same panel into a floating window instead of the main column.
   const [detached, setDetached] = React.useState(() => loadDetached());
   // Region sizes are user-owned state so every panel can be resized by dragging its edge.
@@ -1503,13 +1524,19 @@ function Director() {
 
     const sc = new THREE.Scene();
     /*
-     * The stage follows the system theme like the rest of the panel: a light page with a dark
-     * viewport reads as a rendering artefact rather than a deliberate dark room.
+     * The stage is always a dark room, in both themes.
+     *
+     * A light-grey viewport was the single biggest reason the panel looked washed out: the
+     * greybox models are near-white, so on a light background they vanished instead of reading
+     * as forms. Keeping the room dark puts the *scene* in focus and makes the surrounding
+     * chrome recede, which is what a viewfinder should do regardless of the UI theme.
      */
-    const dark = !(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
-    const palette = dark
-      ? { bg: 0x0e151d, grid: 0x3d5568, gridSoft: 0x27333f, ground: 0x1b2836 }
-      : { bg: 0xd8dfe8, grid: 0xa9b6c6, gridSoft: 0xc2ccd8, ground: 0xccd5e0 };
+    const palette = {
+      bg: 0x11141b,
+      grid: 0x2b3342,
+      gridSoft: 0x1e242f,
+      ground: 0x171c26,
+    };
     sc.background = new THREE.Color(palette.bg);
     sceneRef.current = sc;
 
@@ -1525,14 +1552,22 @@ function Director() {
     ground.position.y = -0.002;
     sc.add(ground);
 
-    const ambient = new THREE.AmbientLight(0xffffff, 1.3);
+    /*
+     * Three-point-ish lighting: a soft warm key from the front-right, a cool rim from behind,
+     * and enough ambient to keep shadow faces readable. The rim is what stops the greybox from
+     * blending into the dark background — without it the silhouettes disappear.
+     */
+    const ambient = new THREE.AmbientLight(0xffffff, 0.85);
     sc.add(ambient);
-    const key = new THREE.DirectionalLight(0xffffff, 2.6);
+    const key = new THREE.DirectionalLight(0xfff2e0, 2.2);
     key.position.set(6, 9, 5);
     sc.add(key);
-    const fill = new THREE.DirectionalLight(0x9dc4ff, 0.9);
+    const fill = new THREE.DirectionalLight(0x9dc4ff, 0.55);
     fill.position.set(-7, 4, -6);
     sc.add(fill);
+    const rim = new THREE.DirectionalLight(0xcfe0ff, 1.1);
+    rim.position.set(-3, 6, -9);
+    sc.add(rim);
     sc.userData.key = key;
     sc.userData.palette = palette;
     /*
@@ -3394,6 +3429,7 @@ function Director() {
           '三分线',
         ),
         h('button', { className: showTimeline ? 'on' : '', onClick: () => setShowTimeline((v) => !v) }, '时间轴'),
+        h('button', { className: showLeft ? 'on' : '', onClick: () => setShowLeft((v) => !v), title: '显示或隐藏左侧项目树' }, '项目'),
       ),
       h('span', { className: 'spacer' }),
       /* Progress bar: only present while an export is running. */
@@ -3459,9 +3495,10 @@ function Director() {
       h(
         'div',
         { className: 'body' },
-      h(
-        'div',
-        { className: 'col-left', style: { width: layout.left } },
+      showLeft &&
+        h(
+          'div',
+          { className: 'col-left', style: { width: layout.left } },
         h(
           'div',
           { className: 'panel-head' },
@@ -3530,8 +3567,9 @@ function Director() {
           h('button', { onClick: addCamera }, '+ 机位'),
         ),
       ),
-      /* Left column edge. */
-      h(Splitter, {
+      /* Left column edge; only drawn when the rail is visible. */
+      showLeft &&
+        h(Splitter, {
         h,
         React,
         axis: 'x',
@@ -3652,79 +3690,86 @@ function Director() {
                     })
                   : sel.name,
               ),
-              tripleField('位置', sel.pos, (v) => patchObject(sel.id, { pos: v }), undefined, animFor('object', sel, 'pos')),
-              tripleField('旋转°', sel.rot, (v) => patchObject(sel.id, { rot: v }), 15, animFor('object', sel, 'rot')),
-              sel.kind === 'mannequin'
-                ? numField('缩放', objectScale(sel)[0], (v) => {
-                    const s = Math.max(0.05, v);
-                    patchObject(sel.id, { scale: [s, s, s] });
-                  }, 0.05, animFor('object', sel, 'scale'))
-                : tripleField('缩放', objectScale(sel), (v) => patchObject(sel.id, { scale: v }), 0.05, animFor('object', sel, 'scale')),
-              sel.kind === 'box' ? tripleField('尺寸', sel.size, (v) => patchObject(sel.id, { size: v })) : null,
-              sel.kind === 'mannequin' &&
-                h(
-                  'div',
-                  { className: 'field' },
-                  h('label', null, '姿态'),
+              /* Tabs group the parameters by what they do, so the panel is not one long list. */
+              h(
+                'div',
+                { className: 'tabs' },
+                h('button', { className: inspectorTab === 'transform' ? 'on' : '', onClick: () => setInspectorTab('transform') }, '变换'),
+                h('button', { className: inspectorTab === 'appearance' ? 'on' : '', onClick: () => setInspectorTab('appearance') }, '外观'),
+              ),
+              inspectorTab === 'transform' &&
+                h(React.Fragment, null,
+                  tripleField('位置', sel.pos, (v) => patchObject(sel.id, { pos: v }), undefined, animFor('object', sel, 'pos')),
+                  tripleField('旋转°', sel.rot, (v) => patchObject(sel.id, { rot: v }), 15, animFor('object', sel, 'rot')),
+                  sel.kind === 'mannequin'
+                    ? numField('缩放', objectScale(sel)[0], (v) => {
+                        const s = Math.max(0.05, v);
+                        patchObject(sel.id, { scale: [s, s, s] });
+                      }, 0.05, animFor('object', sel, 'scale'))
+                    : tripleField('缩放', objectScale(sel), (v) => patchObject(sel.id, { scale: v }), 0.05, animFor('object', sel, 'scale')),
+                  sel.kind === 'box' ? tripleField('尺寸', sel.size, (v) => patchObject(sel.id, { size: v })) : null,
+                  sel.kind === 'mannequin' &&
+                    h(
+                      'div',
+                      { className: 'field' },
+                      h('label', null, '姿态'),
+                      h(
+                        'select',
+                        { value: sel.pose || 'stand', onChange: (e) => patchObject(sel.id, { pose: e.target.value }) },
+                        POSES.map(([value, text]) => h('option', { key: value, value }, text)),
+                      ),
+                    ),
+                ),
+              inspectorTab === 'appearance' &&
+                h(React.Fragment, null,
+                  numField('透明度', sel.opacity ?? 1, (v) => patchObject(sel.id, { opacity: Math.max(0, Math.min(1, v)) }), 0.05, animFor('object', sel, 'opacity')),
                   h(
-                    'select',
-                    { value: sel.pose || 'stand', onChange: (e) => patchObject(sel.id, { pose: e.target.value }) },
-                    POSES.map(([value, text]) => h('option', { key: value, value }, text)),
+                    'div',
+                    { className: 'field' },
+                    h('label', null, '颜色'),
+                    h('input', {
+                      type: 'color',
+                      className: 'swatch',
+                      value: sel.color || `#${new THREE.Color(TONES[(sel.tone || 0) % TONES.length]).getHexString()}`,
+                      onChange: (e) => patchObject(sel.id, { color: e.target.value }),
+                      title: '自定义物体颜色',
+                    }),
+                    sel.color
+                      ? h('button', { className: 'tiny', onClick: () => patchObject(sel.id, { color: null }), title: '恢复默认' }, '默认')
+                      : h('span', { className: 'hintline' }, '默认'),
+                  ),
+                  h(
+                    'div',
+                    { className: 'field' },
+                    h('label', null, '材质'),
+                    h(
+                      'select',
+                      { value: sel.material || 'matte', onChange: (e) => patchObject(sel.id, { material: e.target.value }) },
+                      MATERIAL_KINDS.map(([value, text]) => h('option', { key: value, value }, text)),
+                    ),
+                  ),
+                  h(
+                    'div',
+                    { className: 'addrow' },
+                    h(
+                      'button',
+                      {
+                        className: 'tiny',
+                        onClick: () => {
+                          edit((s) => ({ ...s, objects: s.objects.filter((o) => o.id !== sel.id) }));
+                          setSelected(null);
+                        },
+                      },
+                      '删除对象',
+                    ),
                   ),
                 ),
-              numField('透明度', sel.opacity ?? 1, (v) => patchObject(sel.id, { opacity: Math.max(0, Math.min(1, v)) }), 0.05, animFor('object', sel, 'opacity')),
-              /*
-               * Surface appearance. A colour input plus a finish picker, with the palette
-               * swatches kept as one-click presets: the greybox look is still the default, and
-               * a colour override is opt-in so existing scenes are unchanged.
-               */
-              h(
-                'div',
-                { className: 'field' },
-                h('label', null, '颜色'),
-                h('input', {
-                  type: 'color',
-                  className: 'swatch',
-                  value: sel.color || `#${new THREE.Color(TONES[(sel.tone || 0) % TONES.length]).getHexString()}`,
-                  onChange: (e) => patchObject(sel.id, { color: e.target.value }),
-                  title: '自定义物体颜色',
-                }),
-                sel.color
-                  ? h('button', { className: 'tiny', onClick: () => patchObject(sel.id, { color: null }), title: '恢复默认' }, '默认')
-                  : h('span', { className: 'hintline' }, '默认'),
-              ),
-              h(
-                'div',
-                { className: 'field' },
-                h('label', null, '材质'),
-                h(
-                  'select',
-                  { value: sel.material || 'matte', onChange: (e) => patchObject(sel.id, { material: e.target.value }) },
-                  MATERIAL_KINDS.map(([value, text]) => h('option', { key: value, value }, text)),
-                ),
-              ),
-              h(
-                'div',
-                { className: 'addrow' },
-                h(
-                  'button',
-                  {
-                    className: 'tiny',
-                    onClick: () => {
-                      edit((s) => ({ ...s, objects: s.objects.filter((o) => o.id !== sel.id) }));
-                      setSelected(null);
-                    },
-                  },
-                  '删除对象',
-                ),
-              ),
               /*
                * No separate "tracks" block: the diamond beside each parameter above already
                * arms and disarms that property, which is how JianYing presents it. A second
                * set of buttons for the same thing was redundant and let the two disagree.
                */
-            )
-          : h('div', { className: 'empty' }, '在画布或左侧列表中选择一个对象。'),
+            )          : h('div', { className: 'empty' }, '在画布或左侧列表中选择一个对象。'),
         activeCamera &&
           h(
             'section',

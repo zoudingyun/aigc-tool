@@ -191,7 +191,12 @@ export function Timeline({ h, React, scene, time, setTime, playing, setPlaying, 
         { className: 'tl-labels' },
         h('div', { className: 'tl-label-head' }, '轨道'),
         groups.length === 0 &&
-          h('div', { className: 'tl-empty' }, '还没有轨道。在右侧工具栏点「+ 轨道」为对象添加。'),
+          h(
+            'div',
+            { className: 'tl-empty' },
+            h('strong', null, '还没有关键帧'),
+            h('span', null, '选中一个对象，点参数右侧的 ◆ 开始记录动画'),
+          ),
         groups.map((group) =>
           h(
             'div',

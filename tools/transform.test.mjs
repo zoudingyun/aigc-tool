@@ -140,17 +140,21 @@ await page.waitForTimeout(400);
       const y1 = Math.floor(h * 0.75);
       const corner = ((y0 * w) + x0) * 4;
       const bg = [px[corner], px[corner + 1], px[corner + 2]];
+      /*
+       * Count only clearly-bright pixels.
+       *
+       * The stage is a dark room with a visible grid, so "differs from the corner" counted grid
+       * lines too — those dominate the crop and swamp the object's own contribution, which is
+       * what made a genuine 50% scale change look like 10%. The greybox models are far brighter
+       * than the grid, so a brightness threshold isolates them.
+       */
+      const luma = (i) => 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+      const bgLuma = 0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2];
       let lit = 0;
       for (let y = y0; y < y1; y += 1) {
         for (let x = x0; x < x1; x += 1) {
           const i = (y * w + x) * 4;
-          if (
-            Math.abs(px[i] - bg[0]) > 10 ||
-            Math.abs(px[i + 1] - bg[1]) > 10 ||
-            Math.abs(px[i + 2] - bg[2]) > 10
-          ) {
-            lit += 1;
-          }
+          if (luma(i) > bgLuma + 40) lit += 1;
         }
       }
       return lit;
