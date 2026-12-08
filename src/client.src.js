@@ -778,41 +778,91 @@ function Icon(props) {
 const CSS = `
 .d3d{
   /*
-   * Visual language, deliberately not Blender's.
+   * Dark glass design language.
    *
-   * Neutral cool greys with a single indigo accent, generous spacing and small radii, so the
-   * panel reads as a calm editor surface rather than a dense cockpit. All colour flows from
-   * these variables, which means the whole appearance can be retuned here.
+   * The reference is a deep blue-black base with a coloured ambient glow behind it, panels that
+   * are translucent so that glow reads through, and a single blue→violet brand gradient. Depth
+   * comes from light rather than from borders: surfaces are lighter than the page and carry an
+   * inset top highlight, so they look like glass lifted off the background instead of boxes
+   * drawn on it.
+   *
+   * Everything is a token, so the whole appearance retunes from here.
    */
-  --bg:#17181c; --bg-header:#14151a; --bg-panel:#1d1e25; --bg-control:#262832;
-  --bg-control-hover:#2f323f; --bg-row:#1d1e25; --bg-row-alt:#21232c;
-  --bg-field:#14151a; --bg-timeline:#191a21; --bg-ruler:#14151a;
-  --line:#2a2c37; --line-strong:#3a3d4d;
-  --text:#e8eaf0; --text-dim:#a4a9b8; --text-faint:#7a8092;
-  --sel:#6366f1; --sel-hover:#818cf8; --accent:#f0a83a; --danger:#e5484d;
-  --key:#bfbfbf; --curve:#4ec9b0;
-  --radius:8px; --radius-sm:6px;
-  --shadow:0 1px 2px rgba(0,0,0,.18), 0 4px 12px rgba(0,0,0,.12);
+  --bg:#070b17;
+  --bg-header:rgba(14,19,32,.72);
+  --bg-panel:rgba(20,26,41,.72);
+  --bg-panel-solid:#141a29;
+  --bg-control:rgba(255,255,255,.055);
+  --bg-control-hover:rgba(255,255,255,.10);
+  --bg-row:rgba(255,255,255,.03);
+  --bg-row-alt:rgba(255,255,255,.055);
+  --bg-field:rgba(255,255,255,.045);
+  --bg-timeline:rgba(14,19,32,.6);
+  --bg-ruler:rgba(255,255,255,.04);
+  --line:rgba(255,255,255,.10);
+  --line-strong:rgba(255,255,255,.18);
+  --text:#e9edf7; --text-dim:#a8b2c9; --text-faint:#7b87a5;
+  --sel:#4a6bff; --sel-hover:#6b8aff; --accent:#22d3ee; --danger:#fb7185;
+  --key:#cfd6e6; --curve:#22d3ee;
+  --radius:14px; --radius-sm:9px;
+  --glass-shadow:0 1px 0 0 rgba(255,255,255,.075) inset, 0 18px 44px -24px rgba(0,0,0,.95);
+  --glass-shadow-sm:0 1px 0 0 rgba(255,255,255,.06) inset, 0 12px 28px -20px rgba(0,0,0,.9);
+  --glow:0 10px 30px -12px rgba(74,107,255,.75);
   display:flex;flex-direction:column;height:100%;overflow:hidden;position:relative;
   background:var(--bg);color:var(--text);user-select:none;
-  font:12px/1.45 "Inter","Segoe UI","Microsoft YaHei",system-ui,sans-serif;
+  font:12px/1.5 "PingFang SC","Microsoft YaHei","Noto Sans SC","Inter",system-ui,sans-serif;
   -webkit-font-smoothing:antialiased;
+  text-rendering:optimizeLegibility;
 }
 .d3d *{box-sizing:border-box}
+
+/*
+ * The ambient layer: the coloured light the glass is meant to sit on.
+ *
+ * Glassmorphism needs something behind it to blur. Without this the translucent panels resolve
+ * to flat grey and the whole effect collapses. It is deliberately static — an animated backdrop
+ * forces every backdrop-filter to recompute each frame, which in the reference project measured
+ * 116 fps down to 19.7.
+ */
+.d3d::before{
+  content:'';position:fixed;inset:-12%;z-index:0;pointer-events:none;
+  background:
+    radial-gradient(46rem 34rem at 6% -6%, rgba(88,120,255,.42), transparent 60%),
+    radial-gradient(40rem 30rem at 92% 2%, rgba(150,100,255,.34), transparent 60%),
+    radial-gradient(64rem 44rem at 50% 28%, rgba(80,105,220,.18), transparent 70%),
+    radial-gradient(44rem 34rem at 78% 104%, rgba(34,211,238,.22), transparent 62%),
+    radial-gradient(38rem 28rem at 12% 100%, rgba(107,140,255,.26), transparent 60%);
+}
+.d3d > *{position:relative;z-index:1}
+
 @media (prefers-color-scheme: light){
   .d3d{
-    /*
-     * The page is deliberately a shade darker than the cards. With a near-white page and white
-     * panels the panels had no edge and the whole window read as one flat sheet.
-     */
-    --bg:#e6e8ee; --bg-header:#ffffff; --bg-panel:#ffffff; --bg-control:#eef0f5;
-    --bg-control-hover:#e2e5ed; --bg-row:#ffffff; --bg-row-alt:#f7f8fa;
-    --bg-field:#f2f4f8; --bg-timeline:#ffffff; --bg-ruler:#f4f5f9;
-    --line:#d8dce6; --line-strong:#c2c8d6;
-    --text:#161821; --text-dim:#565e70; --text-faint:#7c8598;
-    --sel:#5b5bd6; --sel-hover:#7373e8; --accent:#a8620a; --danger:#d64545;
-    --key:#4a4a4a; --curve:#0f8f7a;
-    --shadow:0 1px 2px rgba(20,24,32,.07), 0 6px 16px rgba(20,24,32,.06);
+    --bg:#eef1f8;
+    --bg-header:rgba(255,255,255,.78);
+    --bg-panel:rgba(255,255,255,.76);
+    --bg-panel-solid:#ffffff;
+    --bg-control:rgba(15,23,42,.05);
+    --bg-control-hover:rgba(15,23,42,.09);
+    --bg-row:rgba(15,23,42,.025);
+    --bg-row-alt:rgba(15,23,42,.05);
+    --bg-field:rgba(255,255,255,.9);
+    --bg-timeline:rgba(255,255,255,.6);
+    --bg-ruler:rgba(15,23,42,.04);
+    --line:rgba(15,23,42,.10);
+    --line-strong:rgba(15,23,42,.18);
+    --text:#0f172a; --text-dim:#475569; --text-faint:#7b87a5;
+    --sel:#4a6bff; --sel-hover:#3651f2; --accent:#0891b2; --danger:#e11d48;
+    --key:#475569; --curve:#0891b2;
+    --glass-shadow:0 1px 0 0 rgba(255,255,255,.9) inset, 0 18px 44px -28px rgba(15,23,42,.35);
+    --glass-shadow-sm:0 1px 0 0 rgba(255,255,255,.9) inset, 0 12px 28px -22px rgba(15,23,42,.3);
+    --glow:0 10px 30px -14px rgba(74,107,255,.5);
+  }
+  .d3d::before{
+    background:
+      radial-gradient(46rem 34rem at 6% -6%, rgba(88,120,255,.22), transparent 60%),
+      radial-gradient(40rem 30rem at 92% 2%, rgba(150,100,255,.18), transparent 60%),
+      radial-gradient(64rem 44rem at 50% 28%, rgba(80,105,220,.10), transparent 70%),
+      radial-gradient(44rem 34rem at 78% 104%, rgba(34,211,238,.14), transparent 62%);
   }
 }
 
@@ -836,8 +886,9 @@ const CSS = `
 .d3d ::-webkit-scrollbar-track{background:transparent}
 
 /* ---------- header ---------- */
-.d3d .topbar{display:flex;align-items:center;gap:6px;height:46px;flex:0 0 46px;padding:0 12px;background:var(--bg-header);border-bottom:1px solid var(--line)}
-.d3d .brand{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;letter-spacing:-.01em;color:var(--text);padding-right:4px;white-space:nowrap}
+.d3d .topbar{display:flex;align-items:center;gap:8px;height:52px;flex:0 0 52px;padding:0 14px;background:transparent;border-bottom:1px solid var(--line)}
+.d3d .brand{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;letter-spacing:-.01em;color:var(--text);padding-right:6px;white-space:nowrap}
+.d3d .brand .icon{color:#8ea6ff;filter:drop-shadow(0 0 8px rgba(107,140,255,.55))}
 .d3d .group{display:flex;align-items:center;gap:2px;padding:2px;border-radius:var(--radius-sm);background:var(--bg-field)}
 .d3d .group button{background:transparent;border-color:transparent;color:var(--text-dim);padding:4px 9px;border-radius:5px;font-weight:500;font-size:11px}
 .d3d .group button:hover{background:var(--bg-control-hover);color:var(--text)}
@@ -845,10 +896,10 @@ const CSS = `
 .d3d .spacer{flex:1}
 
 /* ---------- body ---------- */
-.d3d .body{flex:1;display:flex;min-height:0;padding:8px;gap:8px}
-.d3d .col-left{width:224px;flex:0 0 auto;background:var(--bg-panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);display:flex;flex-direction:column;min-height:0;overflow:hidden}
-.d3d .col-center{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bg-panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);overflow:hidden}
-.d3d .col-right{width:272px;flex:0 0 auto;background:var(--bg-panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);overflow-y:auto;overflow-x:hidden;min-height:0}
+.d3d .body{flex:1;display:flex;min-height:0;padding:10px;gap:10px}
+.d3d .col-left{width:224px;flex:0 0 auto;background:var(--bg-panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--glass-shadow);display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.d3d .col-center{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bg-panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--glass-shadow);overflow:hidden}
+.d3d .col-right{width:272px;flex:0 0 auto;background:var(--bg-panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--glass-shadow);overflow-y:auto;overflow-x:hidden;min-height:0}
 
 /* ---------- panel headers ---------- */
 .d3d .panel-head{display:flex;align-items:center;justify-content:space-between;height:32px;flex:0 0 32px;padding:0 12px;background:transparent;border-bottom:1px solid var(--line);font-size:11px;font-weight:600;color:var(--text-dim)}
@@ -884,16 +935,20 @@ const CSS = `
  * a camera HUD does, so the stage keeps its area and the chrome stays out of the way.
  */
 .d3d .vf-top{position:absolute;left:12px;top:12px;display:flex;align-items:center;gap:6px;z-index:3}
-.d3d .vf-chip{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:13px;background:rgba(12,14,19,.72);border:1px solid rgba(255,255,255,.09);color:#cfd5e2;font-size:11px;font-weight:500;backdrop-filter:blur(8px);white-space:nowrap}
+.d3d .vf-chip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 12px;border-radius:99px;background:rgba(12,16,26,.72);border:1px solid rgba(255,255,255,.10);color:#cfd5e2;font-size:11px;font-weight:500;backdrop-filter:blur(16px) saturate(150%);white-space:nowrap;box-shadow:0 1px 0 0 rgba(255,255,255,.06) inset}
 .d3d .vf-chip.dim{color:#8b93a4;font-weight:400}
 .d3d .vf-chip label{color:#7c8496;font-size:10px}
 .d3d .vf-chip select{height:20px;padding:0 4px;font-size:11px;background:transparent;border:0;color:#cfd5e2;border-radius:4px}
 .d3d .vf-chip select:focus{box-shadow:none;border:0}
 .d3d .vf-hint{position:absolute;left:14px;bottom:12px;font-size:10px;color:rgba(255,255,255,.34);pointer-events:none;z-index:3}
-.d3d .vf-status{position:absolute;right:14px;bottom:10px;max-width:60%;padding:5px 12px;border-radius:13px;background:rgba(12,14,19,.72);border:1px solid rgba(255,255,255,.09);color:#aab2c2;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;backdrop-filter:blur(8px);z-index:3}
+.d3d .vf-status{position:absolute;right:14px;bottom:12px;max-width:60%;padding:6px 14px;border-radius:99px;background:rgba(12,16,26,.72);border:1px solid rgba(255,255,255,.10);color:#aab2c2;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;backdrop-filter:blur(16px) saturate(150%);box-shadow:0 1px 0 0 rgba(255,255,255,.06) inset;z-index:3}
 .d3d .vf-status.bad{color:#ff9a9a;border-color:rgba(229,72,77,.4)}
-.d3d .adoptbar{position:absolute;left:50%;transform:translateX(-50%);top:12px;display:flex;align-items:center;gap:10px;padding:6px 12px;border-radius:var(--radius);background:rgba(20,23,31,.9);border:1px solid var(--line);font-size:11px;white-space:nowrap;box-shadow:var(--shadow);z-index:4;backdrop-filter:blur(8px)}
-.d3d .adoptbar strong{color:var(--accent);font-weight:600}
+.d3d .adoptbar{position:absolute;left:50%;transform:translateX(-50%);top:12px;display:flex;align-items:center;gap:10px;padding:6px 12px;border-radius:var(--radius);background:rgba(20,23,31,.9);border:1px solid var(--line);font-size:11px;white-space:nowrap;box-shadow:var(--glass-shadow);z-index:4;backdrop-filter:blur(8px)}
+.d3d .adoptbar strong{color:#8fb4ff;font-weight:600}
+.d3d .adoptbar button{background:rgba(255,255,255,.10);border-color:rgba(255,255,255,.16);color:#e6ecfa;font-size:11px;padding:4px 10px}
+.d3d .adoptbar button:hover{background:rgba(255,255,255,.18);color:#fff}
+.d3d .vf-chip select,.d3d .vf-chip option{color:#cfd5e2;background:#0e1320}
+.d3d .vf-chip select option{background:#141a29;color:#cfd5e2}
 
 /* ---------- transport ---------- */
 .d3d .transport{display:flex;align-items:center;gap:8px;height:28px;flex:0 0 28px;padding:0 8px;background:var(--bg-header);border-top:1px solid var(--line);border-bottom:1px solid var(--line);font-size:11px}
@@ -905,7 +960,16 @@ const CSS = `
 .d3d .respick select{padding:2px 4px;font-size:11px}
 
 /* ---------- timeline ---------- */
-.d3d .tl{flex:0 0 auto;display:flex;flex-direction:column;background:var(--bg-panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);min-height:168px;max-height:46%;overflow:hidden;margin:0 8px 8px}
+.d3d .tl{
+  flex:0 0 auto;display:flex;flex-direction:column;min-height:168px;max-height:46%;overflow:hidden;
+  margin:0 10px 10px;
+  background:linear-gradient(158deg,rgba(255,255,255,.09) 0%,rgba(255,255,255,.03) 100%);
+  border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--glass-shadow);
+  backdrop-filter:blur(26px) saturate(140%);
+}
+@media (prefers-color-scheme: light){
+  .d3d .tl{background:linear-gradient(158deg,rgba(255,255,255,.9) 0%,rgba(255,255,255,.72) 100%)}
+}
 .d3d .tl-head{display:flex;align-items:center;gap:6px;padding:5px 10px;background:transparent;border-bottom:1px solid var(--line);flex-wrap:nowrap;min-height:34px}
 .d3d .tl-transport{display:flex;align-items:center;gap:3px}
 .d3d .tl-transport button{padding:2px 8px;font-size:11px}
@@ -963,7 +1027,7 @@ const CSS = `
 /* Near either end the label would hang outside the lane column, so it is pinned inside. */
 .d3d .tl-playhead b.at-start{left:0;transform:translateX(0)}
 .d3d .tl-playhead b.at-end{left:auto;right:0;transform:translateX(0)}
-.d3d .tl-menu{position:fixed;z-index:70;display:flex;flex-direction:column;min-width:150px;padding:3px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--bg-panel);box-shadow:var(--shadow)}
+.d3d .tl-menu{position:fixed;z-index:70;display:flex;flex-direction:column;min-width:150px;padding:3px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--bg-panel);box-shadow:var(--glass-shadow)}
 .d3d .tl-menu .menu-label{padding:3px 8px 2px;font-size:10px;letter-spacing:.05em;color:#7a7a7a}
 .d3d .tl-menu button{justify-content:flex-start;text-align:left;border:0;background:transparent;padding:4px 8px;border-radius:2px;font-size:11px}
 .d3d .tl-menu button:hover{background:var(--sel);color:#fff}
