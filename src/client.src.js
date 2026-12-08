@@ -753,14 +753,18 @@ const CSS = `
 .d3d *{box-sizing:border-box}
 @media (prefers-color-scheme: light){
   .d3d{
-    --bg:#f4f5f8; --bg-header:#fafbfc; --bg-panel:#ffffff; --bg-control:#eef0f4;
-    --bg-control-hover:#e2e5ec; --bg-row:#ffffff; --bg-row-alt:#f6f7fa;
-    --bg-field:#f4f5f8; --bg-timeline:#f7f8fa; --bg-ruler:#eef0f4;
-    --line:#e3e6ec; --line-strong:#cdd2dc;
-    --text:#1a1c22; --text-dim:#5a616f; --text-faint:#828b9c;
-    --sel:#6366f1; --sel-hover:#818cf8; --accent:#a8620a; --danger:#d64545;
+    /*
+     * The page is deliberately a shade darker than the cards. With a near-white page and white
+     * panels the panels had no edge and the whole window read as one flat sheet.
+     */
+    --bg:#e6e8ee; --bg-header:#ffffff; --bg-panel:#ffffff; --bg-control:#eef0f5;
+    --bg-control-hover:#e2e5ed; --bg-row:#ffffff; --bg-row-alt:#f7f8fa;
+    --bg-field:#f2f4f8; --bg-timeline:#ffffff; --bg-ruler:#f4f5f9;
+    --line:#d8dce6; --line-strong:#c2c8d6;
+    --text:#161821; --text-dim:#565e70; --text-faint:#7c8598;
+    --sel:#5b5bd6; --sel-hover:#7373e8; --accent:#a8620a; --danger:#d64545;
     --key:#4a4a4a; --curve:#0f8f7a;
-    --shadow:0 1px 2px rgba(20,24,32,.06), 0 4px 12px rgba(20,24,32,.05);
+    --shadow:0 1px 2px rgba(20,24,32,.07), 0 6px 16px rgba(20,24,32,.06);
   }
 }
 
@@ -794,9 +798,9 @@ const CSS = `
 
 /* ---------- body ---------- */
 .d3d .body{flex:1;display:flex;min-height:0;padding:8px;gap:8px}
-.d3d .col-left{width:224px;flex:0 0 auto;background:var(--bg-panel);border:1px solid var(--line);border-radius:var(--radius);display:flex;flex-direction:column;min-height:0;overflow:hidden}
-.d3d .col-center{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bg-panel);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}
-.d3d .col-right{width:272px;flex:0 0 auto;background:var(--bg-panel);border:1px solid var(--line);border-radius:var(--radius);overflow-y:auto;overflow-x:hidden;min-height:0}
+.d3d .col-left{width:224px;flex:0 0 auto;background:var(--bg-panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.d3d .col-center{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bg-panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);overflow:hidden}
+.d3d .col-right{width:272px;flex:0 0 auto;background:var(--bg-panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);overflow-y:auto;overflow-x:hidden;min-height:0}
 
 /* ---------- panel headers ---------- */
 .d3d .panel-head{display:flex;align-items:center;justify-content:space-between;height:32px;flex:0 0 32px;padding:0 12px;background:transparent;border-bottom:1px solid var(--line);font-size:11px;font-weight:600;color:var(--text-dim)}
