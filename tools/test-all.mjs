@@ -33,6 +33,7 @@ const suites = [
   ['video through the host route', 'video-host.test.mjs'],
   ['frame-exact encoder in Electron', 'encode-electron.test.mjs'],
   ['server-side video assembly', 'assemble.test.mjs'],
+  ['export quality', 'export-quality.test.mjs'],
   ['motion path editing', 'path.test.mjs'],
   ['trajectory and storyboard', 'ui3.test.mjs'],
   ['toolbar layout', 'layout.test.mjs'],

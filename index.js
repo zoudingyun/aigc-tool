@@ -54,11 +54,44 @@ async function readBody(request, limit) {
   return JSON.parse(text);
 }
 
-/** Write text and data-URL files under `<workspace>/.dsh-3d-shots/<name>/`. */
-async function writeShots(root, name, files) {
-  const base = join(root, SHOTS_DIR);
+/**
+ * Resolve an export destination relative to the workspace.
+ *
+ * `subdir` is user-supplied and may nest (`renders/cam-a`), so every segment is sanitised and
+ * the result is verified to stay inside the workspace root. Absolute paths and `..` are refused
+ * rather than silently reinterpreted: writing outside the workspace because of a typo is worse
+ * than refusing.
+ */
+function resolveExportDir(root, subdir, name) {
+  const requested = String(subdir == null ? '' : subdir).trim();
+  const parts = [];
+
+  if (requested) {
+    const normalised = requested.replace(/\\/g, '/');
+    if (/^[A-Za-z]:/.test(normalised) || normalised.startsWith('/')) {
+      throw new Error(`导出目录必须是工作区内的相对路径：${requested}`);
+    }
+    for (const segment of normalised.split('/')) {
+      const text = segment.trim();
+      if (!text || text === '.') continue;
+      if (text === '..') throw new Error('导出目录不能包含 ..');
+      parts.push(safeSegment(text, 'out'));
+    }
+  }
+
+  // Default location stays the hidden shots folder so existing behaviour is unchanged.
+  if (!parts.length) parts.push(SHOTS_DIR);
+
+  const base = resolvePath(join(root, ...parts));
   const dir = resolvePath(join(base, safeSegment(name, 'shot')));
-  if (dir !== base && !dir.startsWith(base + sep)) throw new Error('目标目录越界。');
+  const rootResolved = resolvePath(root);
+  if (!dir.startsWith(rootResolved + sep)) throw new Error('目标目录越界。');
+  return { dir, relative: join(...parts, safeSegment(name, 'shot')) };
+}
+
+/** Write text and data-URL files under the resolved export directory. */
+async function writeShots(root, name, files, subdir) {
+  const { dir, relative } = resolveExportDir(root, subdir, name);
 
   await fsp.mkdir(dir, { recursive: true });
 
@@ -86,7 +119,7 @@ async function writeShots(root, name, files) {
     written.push({ name: fileName, bytes: decoded.bytes.length });
   }
 
-  return { dir: join(SHOTS_DIR, safeSegment(name, 'shot')), absoluteDir: dir, files: written };
+  return { dir: relative, absoluteDir: dir, files: written };
 }
 
 /**
@@ -301,9 +334,7 @@ export async function apply(ctx) {
           const fps = Math.max(1, Math.min(60, Math.round(Number(body.fps) || 30)));
           const name = body.name;
 
-          const base = join(root, SHOTS_DIR);
-          const dir = resolvePath(join(base, safeSegment(name, 'shot')));
-          if (dir !== base && !dir.startsWith(base + sep)) throw new Error('目标目录越界。');
+          const { dir, relative } = resolveExportDir(root, body.subdir, name);
           await fsp.mkdir(dir, { recursive: true });
 
           /*
@@ -341,7 +372,8 @@ export async function apply(ctx) {
 
           return json({
             ok: true,
-            dir: join(SHOTS_DIR, safeSegment(name, 'shot')),
+            dir: relative,
+            absoluteDir: dir,
             file: 'clip.mp4',
             bytes: stat.size,
             fps,
@@ -370,7 +402,7 @@ export async function apply(ctx) {
           const files = Array.isArray(body && body.files) ? body.files : [];
           if (!files.length) return json({ error: '没有要保存的文件。' }, 400);
 
-          const result = await writeShots(root, body.name, files);
+          const result = await writeShots(root, body.name, files, body.subdir);
           return json({ ok: true, ...result });
         } catch (error) {
           return json({ error: String((error && error.message) || error), status: error.status }, error.status || 400);
@@ -579,7 +611,7 @@ export async function apply(ctx) {
         if (!root) throw new Error('当前 profile 未挂载工作目录服务，无法定位导出位置。');
         const files = Array.isArray(args && args.files) ? args.files : [];
         if (!files.length) throw new Error('没有要保存的文件。');
-        const result = await writeShots(root, args.name, files);
+        const result = await writeShots(root, args.name, files, args.subdir);
         return { ok: true, ...result };
       },
     });

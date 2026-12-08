@@ -178,25 +178,69 @@ function sampleObjectTracks(scene, kind, id, time) {
 
 /* ---------------- geometry ---------------- */
 
-function boxMesh(size, tone) {
+/**
+ * Resolve an object's surface appearance.
+ *
+ * `tone` is the original palette index and stays the fallback, so scenes authored before custom
+ * looks existed still render the same. `color` overrides it with an sRGB hex, and `material`
+ * selects a finish. One resolver keeps boxes and mannequins consistent — they used to build
+ * their materials separately, which is how a change would land on one and not the other.
+ */
+const MATERIAL_KINDS = [
+  ['matte', '哑光'],
+  ['gloss', '光泽'],
+  ['metal', '金属'],
+  ['emit', '自发光'],
+  ['glass', '半透明'],
+];
+
+function surfaceOf(o) {
+  const materials = {
+    matte: { roughness: 0.88, metalness: 0.02 },
+    gloss: { roughness: 0.28, metalness: 0.06 },
+    metal: { roughness: 0.32, metalness: 0.85 },
+    emit: { roughness: 0.6, metalness: 0, emissiveIntensity: 0.85 },
+    glass: { roughness: 0.12, metalness: 0.1, transparent: true, opacity: 0.42 },
+  };
+  const kind = Object.prototype.hasOwnProperty.call(materials, o.material) ? o.material : 'matte';
+  const base = typeof o.color === 'string' && /^#[0-9a-f]{6}$/i.test(o.color)
+    ? o.color
+    : `#${new THREE.Color(TONES[(o.tone || 0) % TONES.length]).getHexString()}`;
+
+  const finish = materials[kind];
+  const params = {
+    color: new THREE.Color(base),
+    roughness: finish.roughness,
+    metalness: finish.metalness,
+  };
+  if (finish.transparent) {
+    params.transparent = true;
+    params.opacity = finish.opacity;
+  }
+  if (finish.emissiveIntensity) {
+    // Emission reuses the base colour so "self-lit" still reads as the object's own colour.
+    params.emissive = new THREE.Color(base);
+    params.emissiveIntensity = finish.emissiveIntensity;
+  }
+  return params;
+}
+
+/** The `shapeKey` parts that force a rebuild rather than an in-place update. */
+function surfaceKey(o) {
+  return `${o.tone || 0}|${o.color || ''}|${o.material || ''}`;
+}
+
+function boxMesh(size, surface) {
   const geo = new THREE.BoxGeometry(size[0], size[1], size[2]);
-  const mat = new THREE.MeshStandardMaterial({
-    color: TONES[tone % TONES.length],
-    roughness: 0.86,
-    metalness: 0.02,
-  });
+  const mat = new THREE.MeshStandardMaterial(surface);
   const mesh = new THREE.Mesh(geo, mat);
   mesh.position.y = size[1] / 2;
   return mesh;
 }
 
-function mannequinMesh(tone, pose) {
+function mannequinMesh(surface, pose) {
   const group = new THREE.Group();
-  const mat = new THREE.MeshStandardMaterial({
-    color: TONES[tone % TONES.length],
-    roughness: 0.92,
-    metalness: 0.02,
-  });
+  const mat = new THREE.MeshStandardMaterial(surface);
   const p = POSE_LIB[pose] || POSE_LIB.stand;
   const drop = p.drop || 0;
 
@@ -261,8 +305,9 @@ function objectScale(o) {
 function buildObject(o) {
   const holder = new THREE.Group();
   holder.userData.id = o.id;
+  const surface = surfaceOf(o);
   const body =
-    o.kind === 'mannequin' ? mannequinMesh(o.tone || 0, o.pose || 'stand') : boxMesh(o.size || [1, 1, 1], o.tone || 0);
+    o.kind === 'mannequin' ? mannequinMesh(surface, o.pose || 'stand') : boxMesh(o.size || [1, 1, 1], surface);
   body.traverse((child) => {
     if (child.isMesh) child.userData.ownerId = o.id;
   });
@@ -590,22 +635,61 @@ function blobToDataUrl(blob) {
 }
 
 /* Only scenery that must not appear in a reference pass; lights must stay visible. */
-function grab(renderer, scene, camera, width, height, hideInPass) {
+/**
+ * The exact timeline time of rendered frame `index`.
+ *
+ * This must be `index / fps`, because that is what the timeline's frame rate means. The obvious
+ * looking `index / (frames - 1) * duration` instead stretches the frames across the whole
+ * duration, which silently renders at a *different* rate than the sequence claims: 150 frames
+ * over 5 s works out to 29.8 fps, not 30. Every exported frame then sits a fraction of a frame
+ * early, and the error grows along the clip — the exported motion no longer matches the timeline
+ * the user actually authored.
+ *
+ * Clamped at the end so a duration that is not a whole number of frames cannot sample past it.
+ */
+function frameTime(index, fps, duration) {
+  const rate = Math.max(1, Math.round(fps) || 30);
+  return Math.min(duration, index / rate);
+}
+
+/** How many frames a duration covers at this rate, minimum two so a clip has motion. */
+function frameCount(duration, fps) {
+  const rate = Math.max(1, Math.round(fps) || 30);
+  return Math.max(2, Math.round(Math.max(0.1, duration) * rate));
+}
+
+/**
+ * Render one frame to a canvas, without any editor-only scenery.
+ *
+ * Everything the editor draws for navigation — grid, ground, camera markers, motion paths —
+ * is tagged `userData.helper`. Hiding by that tag rather than by a hand-maintained list is what
+ * keeps markers out of exports: the list only ever held the grid and ground, so camera markers
+ * leaked into every render as a blue box floating in the shot.
+ *
+ * Lights are exempt: they are not scenery, and hiding them renders the scene pitch black.
+ */
+function grab(renderer, scene, camera, width, height) {
   const prevAspect = camera.aspect;
   camera.aspect = width / height;
   camera.updateProjectionMatrix();
-  const prevVisible = hideInPass.map((x) => x.visible);
-  hideInPass.forEach((x) => {
-    x.visible = false;
+
+  const hidden = [];
+  scene.traverse((node) => {
+    if (!node.userData || !node.userData.helper) return;
+    if (node.isLight) return;
+    if (!node.visible) return;
+    hidden.push(node);
+    node.visible = false;
   });
+
   renderer.render(scene, camera);
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
   canvas.getContext('2d').drawImage(renderer.domElement, 0, 0);
-  hideInPass.forEach((x, i) => {
-    x.visible = prevVisible[i];
-  });
+
+  for (const node of hidden) node.visible = true;
+
   camera.aspect = prevAspect;
   camera.updateProjectionMatrix();
   return canvas;
@@ -839,6 +923,22 @@ const CSS = `
 .d3d .lightbox{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.85);display:flex;align-items:center;justify-content:center;cursor:zoom-out}
 .d3d .lightbox img{max-width:92vw;max-height:92vh}
 .d3d .rename{width:100%;padding:1px 3px;font:inherit}
+
+/* ---------- export destination ---------- *//* Sits under the project tree: a project-level setting, not a per-action one. */
+.d3d .exportdir{display:flex;align-items:center;gap:5px;padding:6px 8px;border-top:1px solid #2f2f2f}
+.d3d .exportdir>label{flex:0 0 auto;font-size:10px;color:var(--text-faint);white-space:nowrap}
+.d3d .exportdir>input{flex:1;min-width:0;font-size:10px;padding:3px 4px}
+/* Native colour input, sized to sit in a parameter row like the other fields. */
+.d3d .swatch{flex:1;min-width:0;height:18px;padding:1px;border:1px solid var(--bg-control);border-radius:2px;background:var(--bg-field);cursor:pointer}
+.d3d .swatch::-webkit-color-swatch-wrapper{padding:0}
+.d3d .swatch::-webkit-color-swatch{border:0;border-radius:1px}
+.d3d .hintline{flex:1;font-size:10px;color:var(--text-faint)}
+
+/* ---------- export progress ---------- */
+/* A slim bar in the toolbar: exports can take a while and silence reads as a hang. */
+.d3d .progress{position:relative;display:flex;align-items:center;gap:6px;flex:0 0 168px;height:14px;padding:0 4px;border:1px solid var(--line);border-radius:2px;background:var(--bg-field);overflow:hidden}
+.d3d .progress>i{position:absolute;left:0;top:0;bottom:0;background:var(--sel);opacity:.55;transition:width .15s linear}
+.d3d .progress>em{position:relative;margin-left:auto;font:10px/1 "Cascadia Mono",Consolas,ui-monospace,monospace;color:var(--text-dim);font-style:normal}
 
 /* ---------- keyframe switch ---------- */
 /*
@@ -1111,6 +1211,33 @@ function Director() {
   const [showFrame, setShowFrame] = React.useState(true);
   const [status, setStatus] = React.useState({ text: '', bad: false });
   const [busy, setBusy] = React.useState('');
+  /*
+   * Export progress, separate from `busy`.
+   *
+   * `busy` only says which action is running; a long render needs to report how far along it
+   * is. `done`/`total` drive the progress bar, and `label` names the phase (rendering frames vs
+   * encoding), because the two halves have very different costs.
+   */
+  const [progress, setProgress] = React.useState(null);
+  /*
+   * Where exports are written, relative to the workspace. Empty means the default
+   * `.dsh-3d-shots` folder, so existing behaviour is unchanged for anyone who never sets it.
+   */
+  const [exportDir, setExportDir] = React.useState(() => {
+    try {
+      return window.localStorage.getItem('dsh-3d-director/exportDir/v1') || '';
+    } catch {
+      return '';
+    }
+  });
+
+  React.useEffect(() => {
+    try {
+      window.localStorage.setItem('dsh-3d-director/exportDir/v1', exportDir);
+    } catch {
+      /* a full or blocked storage must not break exporting */
+    }
+  }, [exportDir]);
   const [gizmoMode, setGizmoMode] = React.useState('translate');
   const [time, setTime] = React.useState(0);
   const [playing, setPlaying] = React.useState(false);
@@ -1247,7 +1374,6 @@ function Director() {
   // Survives a stage rebuild: the free-camera pose the user had orbited to.
   const freePoseRef = React.useRef(null);
   const objectsRef = React.useRef(new Map());
-  const helpersRef = React.useRef([]);
   const dragRef = React.useRef(null);
   const pathRef = React.useRef(null);
   const exportingRef = React.useRef(false);
@@ -1401,7 +1527,6 @@ function Director() {
      * Only the grid and ground are hidden for a pass. An earlier version hid every entry
      * here, which included the lights and rendered every export pitch black.
      */
-    helpersRef.current = [grid, ground];
     [grid, ground].forEach((helper) => {
       helper.userData.helper = true;
     });
@@ -1544,7 +1669,6 @@ function Director() {
        */
       objectsRef.current.clear();
       shapeKeyRef.current.clear();
-      helpersRef.current = [];
       pathRef.current = null;
       gizmoRef.current = null;
       // The pose is deliberately NOT cleared: it is the state a rebuild must restore.
@@ -1582,7 +1706,12 @@ function Director() {
     const seen = new Set();
     for (const o of animated) {
       seen.add(o.id);
-      const shapeKey = `${o.kind}|${o.pose || ''}|${o.tone}`;
+      /*
+       * Surface appearance cannot be applied in place on an existing material reliably
+       * (transparency and emissive change how the mesh is sorted and lit), so a change to the
+       * colour or finish rebuilds the mesh — the same rule already used for kind and pose.
+       */
+      const shapeKey = `${o.kind}|${o.pose || ''}|${surfaceKey(o)}`;
       const existing = objectsRef.current.get(o.id);
       const needsRebuild = !existing || shapeKeyRef.current.get(o.id) !== shapeKey;
 
@@ -2318,7 +2447,8 @@ function Director() {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, files }),
+        // `subdir` is the user's chosen export folder; the host rejects anything escaping the workspace.
+        body: JSON.stringify({ name, files, subdir: exportDir || undefined }),
       });
       const text = await res.text();
       let payload = null;
@@ -2368,7 +2498,6 @@ function Director() {
       const width = round8(longEdge);
       const height = round8(width / (activeCamera.aspect || 1.7778));
       const cam = cameraObject({ ...sampledCamera(scene, activeCamera, time), aspect: width / height });
-      const helpers = helpersRef.current;
 
       tmp = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
       tmp.setPixelRatio(1);
@@ -2376,10 +2505,10 @@ function Director() {
 
       const depthRange = depthWindow(sc, cam);
       sc.overrideMaterial = depthMaterial({ near: depthRange.near, far: depthRange.far });
-      const depthCanvas = grab(tmp, sc, cam, width, height, helpers);
+      const depthCanvas = grab(tmp, sc, cam, width, height);
 
       sc.overrideMaterial = normalMaterial();
-      const normalCanvas = grab(tmp, sc, cam, width, height, helpers);
+      const normalCanvas = grab(tmp, sc, cam, width, height);
       sc.overrideMaterial = null;
 
       const edgeCanvas = document.createElement('canvas');
@@ -2395,12 +2524,12 @@ function Director() {
         o.material = segMaterialFor(Math.max(0, scene.objects.findIndex((s) => s.id === o.userData.ownerId)));
       });
       sc.background = new THREE.Color(0x000000);
-      const segCanvas = grab(tmp, sc, cam, width, height, helpers);
+      const segCanvas = grab(tmp, sc, cam, width, height);
       sc.background = savedBackground;
       for (const [o, m] of swapped) o.material = m;
       swapped.length = 0;
 
-      const beautyCanvas = grab(tmp, sc, cam, width, height, helpers);
+      const beautyCanvas = grab(tmp, sc, cam, width, height);
 
       /*
        * The segmentation pass is only useful if the caller knows which colour is which
@@ -2465,6 +2594,7 @@ function Director() {
       if (tmp) tmp.dispose();
       exportingRef.current = false;
       setBusy('');
+      setProgress(null);
     }
   }
 
@@ -2521,7 +2651,7 @@ function Director() {
         const tmp = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
         tmp.setPixelRatio(1);
         tmp.setSize(cw, ch, false);
-        const canvas = grab(tmp, sc, cam, cw, ch, helpersRef.current);
+        const canvas = grab(tmp, sc, cam, cw, ch);
         tmp.dispose();
         cells.push({ canvas, label: def.name, h: ch });
       }
@@ -2549,6 +2679,7 @@ function Director() {
     } finally {
       exportingRef.current = false;
       setBusy('');
+      setProgress(null);
     }
   }
 
@@ -2614,7 +2745,7 @@ function Director() {
 
     const fps = Math.max(1, Math.min(60, Math.round(scene.fps || 30)));
     const duration = Math.max(0.5, scene.duration || 5);
-    const totalFrames = Math.max(2, Math.round(duration * fps));
+    const totalFrames = frameCount(duration, fps);
     const longEdge = Number(resolution) || 1024;
     const width = round8(longEdge);
     const height = round8(width / (activeCamera.aspect || 1.7778));
@@ -2656,7 +2787,6 @@ function Director() {
     setBusy('video');
     exportingRef.current = true;
     const savedBackground = sc.background;
-    const helpers = helpersRef.current;
     let tmp = null;
     let frameEl = null;
 
@@ -2697,14 +2827,14 @@ function Director() {
       for (let i = 0; i < totalFrames; i += 1) {
         // Sample at t=0 for the first frame and at the very end for the last, so the motion
         // spans the whole duration instead of stopping one frame short.
-        const t = (i / (totalFrames - 1)) * duration;
+        const t = frameTime(i, fps, duration);
 
         // Objects and lights, then the camera, at this instant.
         applyAnimationAt(sc, scene, t);
         const def = sampledCamera(scene, activeCamera, t);
         const cam = cameraObject({ ...def, aspect: width / height });
 
-        const shot = grab(tmp, sc, cam, width, height, helpers);
+        const shot = grab(tmp, sc, cam, width, height);
         ctx.drawImage(shot, 0, 0);
 
         /*
@@ -2716,6 +2846,7 @@ function Director() {
 
         if (i % 5 === 0) {
           setStatus({ text: `正在渲染视频… ${i + 1}/${totalFrames} 帧`, bad: false });
+          setProgress({ label: '渲染帧', done: i + 1, total: totalFrames });
         }
       }
 
@@ -2771,6 +2902,7 @@ function Director() {
       if (frameEl && frameEl.parentNode) frameEl.parentNode.removeChild(frameEl);
       exportingRef.current = false;
       setBusy('');
+      setProgress(null);
     }
   }
 
@@ -2802,7 +2934,7 @@ function Director() {
     const fps = Math.max(1, Math.min(60, Math.round(scene.fps || 30)));
     const duration = Math.max(0.1, scene.duration || 5);
     // One frame per 1/fps of timeline; the last frame lands on the final instant.
-    const totalFrames = Math.max(2, Math.round(duration * fps));
+    const totalFrames = frameCount(duration, fps);
     const longEdge = Number(resolution) || 1024;
     const width = round8(longEdge);
     const height = round8(width / (activeCamera.aspect || 1.7778));
@@ -2823,7 +2955,6 @@ function Director() {
     setBusy('sequence');
     exportingRef.current = true;
     const savedBackground = sc.background;
-    const helpers = helpersRef.current;
     let tmp = null;
 
     try {
@@ -2836,11 +2967,11 @@ function Director() {
       const frames = [];
 
       for (let i = 0; i < totalFrames; i += 1) {
-        const t = (i / (totalFrames - 1)) * duration;
+        const t = frameTime(i, fps, duration);
         applyAnimationAt(sc, scene, t);
         const def = sampledCamera(scene, activeCamera, t);
         const cam = cameraObject({ ...def, aspect: width / height });
-        const canvas = grab(tmp, sc, cam, width, height, helpers);
+        const canvas = grab(tmp, sc, cam, width, height);
 
         const name = `frame.${String(i).padStart(Math.max(4, pad), '0')}.png`;
         files.push({ name, dataUrl: canvas.toDataURL('image/png') });
@@ -2849,6 +2980,7 @@ function Director() {
         // Yield so the panel keeps painting during a long render.
         if (i % 3 === 0) {
           setStatus({ text: `正在渲染序列… ${i + 1}/${totalFrames} 帧`, bad: false });
+          setProgress({ label: '渲染序列', done: i + 1, total: totalFrames });
           // eslint-disable-next-line no-await-in-loop
           await new Promise((resolve) => setTimeout(resolve, 0));
         }
@@ -2862,7 +2994,12 @@ function Director() {
         duration,
         units: scene.units,
         firstFrameTime: 0,
-        lastFrameTime: Number(duration.toFixed(6)),
+        /*
+         * The time of the last rendered frame, not the timeline duration: at index/fps they
+         * differ whenever the duration is not a whole number of frames, and the manifest must
+         * describe the files it lists.
+         */
+        lastFrameTime: Number(frameTime(totalFrames - 1, fps, duration).toFixed(6)),
         /*
          * Stated explicitly because the two are easy to confuse: these stills carry no
          * timeline, so the fps in this file is the only thing that defines playback speed.
@@ -2887,6 +3024,7 @@ function Director() {
       if (tmp) tmp.dispose();
       exportingRef.current = false;
       setBusy('');
+      setProgress(null);
     }
   }
 
@@ -2901,7 +3039,6 @@ function Director() {
     setBusy('video');
     exportingRef.current = true;
     const savedBackground = sc.background;
-    const helpers = helpersRef.current;
     let tmp = null;
 
     try {
@@ -2918,12 +3055,12 @@ function Director() {
       const frames = {
         *[Symbol.iterator]() {
           for (let i = 0; i < totalFrames; i += 1) {
-            const t = (i / (totalFrames - 1)) * duration;
+            const t = frameTime(i, fps, duration);
             applyAnimationAt(sc, scene, t);
             const def = sampledCamera(scene, activeCamera, t);
             const cam = cameraObject({ ...def, aspect: width / height });
 
-            const shot = grab(tmp, sc, cam, width, height, helpers);
+            const shot = grab(tmp, sc, cam, width, height);
             ctx.drawImage(shot, 0, 0);
             yield { canvas: surface, time: t };
           }
@@ -2938,6 +3075,7 @@ function Director() {
         frames,
         bitrate: 8_000_000,
         onProgress: (done) => {
+          setProgress({ label: '编码', done, total: totalFrames });
           if (done % 5 === 0) setStatus({ text: `正在编码视频… ${done}/${totalFrames} 帧`, bad: false });
         },
       });
@@ -2972,6 +3110,7 @@ function Director() {
       if (tmp) tmp.dispose();
       exportingRef.current = false;
       setBusy('');
+      setProgress(null);
     }
   }
 
@@ -2986,7 +3125,6 @@ function Director() {
     setBusy('video');
     exportingRef.current = true;
     const savedBackground = sc.background;
-    const helpers = helpersRef.current;
     let tmp = null;
 
     try {
@@ -2996,21 +3134,24 @@ function Director() {
 
       const frames = [];
       for (let i = 0; i < totalFrames; i += 1) {
-        const t = (i / (totalFrames - 1)) * duration;
+        const t = frameTime(i, fps, duration);
         applyAnimationAt(sc, scene, t);
         const def = sampledCamera(scene, activeCamera, t);
         const cam = cameraObject({ ...def, aspect: width / height });
-        const canvas = grab(tmp, sc, cam, width, height, helpers);
+        const canvas = grab(tmp, sc, cam, width, height);
         frames.push(canvas.toDataURL('image/png'));
 
         if (i % 5 === 0) {
           setStatus({ text: `正在渲染帧… ${i + 1}/${totalFrames}`, bad: false });
+          setProgress({ label: '渲染帧', done: i + 1, total: totalFrames });
           // eslint-disable-next-line no-await-in-loop
           await new Promise((resolve) => setTimeout(resolve, 0));
         }
       }
 
       setStatus({ text: `正在服务端合成 ${totalFrames} 帧…`, bad: false });
+      // Assembly is one blocking call, so the bar shows the frames already rendered.
+      setProgress({ label: '服务端合成', done: totalFrames, total: totalFrames });
       const res = await fetch(ASSEMBLE_ROUTE, {
         method: 'POST',
         credentials: 'same-origin',
@@ -3019,6 +3160,7 @@ function Director() {
           name: `${slug(activeCamera.name)}-move-${stamp()}`,
           fps,
           frames,
+          subdir: exportDir || undefined,
           meta: { camera: activeCamera.name, width, height, duration },
         }),
       });
@@ -3037,6 +3179,7 @@ function Director() {
       if (tmp) tmp.dispose();
       exportingRef.current = false;
       setBusy('');
+      setProgress(null);
     }
   }
 
@@ -3241,6 +3384,14 @@ function Director() {
         h('button', { className: showTimeline ? 'on' : '', onClick: () => setShowTimeline((v) => !v) }, '时间轴'),
       ),
       h('span', { className: 'spacer' }),
+      /* Progress bar: only present while an export is running. */
+      progress &&
+        h(
+          'div',
+          { className: 'progress', title: `${progress.label} ${progress.done}/${progress.total}` },
+          h('i', { style: { width: `${Math.round((progress.done / Math.max(1, progress.total)) * 100)}%` } }),
+          h('em', null, `${progress.done}/${progress.total}`),
+        ),
       h(
         'div',
         { className: 'group' },
@@ -3341,6 +3492,23 @@ function Director() {
             ),
           ),
           h('p', { className: 'note', style: { padding: '4px 10px 0' } }, '双击名称可重命名；拖拽物体移动，Shift 吸附 0.25m。'),
+          /*
+           * Export destination. Kept beside the project tree rather than in the toolbar: it is
+           * a project-level setting, and it stays put while the toolbar changes with context.
+           * Empty means the default `.dsh-3d-shots` folder.
+           */
+          h(
+            'div',
+            { className: 'exportdir' },
+            h('label', { title: '相对工作区的子目录，留空则使用 .dsh-3d-shots' }, '导出到'),
+            h('input', {
+              value: exportDir,
+              placeholder: '.dsh-3d-shots',
+              spellCheck: false,
+              onChange: (e) => setExportDir(e.target.value),
+              title: '相对工作区的路径，例如 renders 或 renders/cam-a',
+            }),
+          ),
         ),
         h(
           'div',
@@ -3493,6 +3661,36 @@ function Director() {
                   ),
                 ),
               numField('透明度', sel.opacity ?? 1, (v) => patchObject(sel.id, { opacity: Math.max(0, Math.min(1, v)) }), 0.05, animFor('object', sel, 'opacity')),
+              /*
+               * Surface appearance. A colour input plus a finish picker, with the palette
+               * swatches kept as one-click presets: the greybox look is still the default, and
+               * a colour override is opt-in so existing scenes are unchanged.
+               */
+              h(
+                'div',
+                { className: 'field' },
+                h('label', null, '颜色'),
+                h('input', {
+                  type: 'color',
+                  className: 'swatch',
+                  value: sel.color || `#${new THREE.Color(TONES[(sel.tone || 0) % TONES.length]).getHexString()}`,
+                  onChange: (e) => patchObject(sel.id, { color: e.target.value }),
+                  title: '自定义物体颜色',
+                }),
+                sel.color
+                  ? h('button', { className: 'tiny', onClick: () => patchObject(sel.id, { color: null }), title: '恢复默认' }, '默认')
+                  : h('span', { className: 'hintline' }, '默认'),
+              ),
+              h(
+                'div',
+                { className: 'field' },
+                h('label', null, '材质'),
+                h(
+                  'select',
+                  { value: sel.material || 'matte', onChange: (e) => patchObject(sel.id, { material: e.target.value }) },
+                  MATERIAL_KINDS.map(([value, text]) => h('option', { key: value, value }, text)),
+                ),
+              ),
               h(
                 'div',
                 { className: 'addrow' },

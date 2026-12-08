@@ -150,7 +150,13 @@ await page.waitForTimeout(1600);
       manifest && Array.isArray(manifest.frameList) &&
         manifest.frameList.length === 5 &&
         manifest.frameList[0].time === 0 &&
-        Math.abs(manifest.frameList[4].time - 0.5) < 1e-6,
+        /*
+         * Frame times are index / fps, which is what the frame rate means. For 5 frames at
+         * 10fps the last one is 0.4s, not 0.5s — the earlier assertion encoded a bug that
+         * stretched the frames across the whole duration and silently rendered at the wrong
+         * rate.
+         */
+        Math.abs(manifest.frameList[4].time - 0.4) < 1e-6,
       JSON.stringify(manifest && manifest.frameList && manifest.frameList.map((f) => f.time)),
     );
 
