@@ -865,7 +865,12 @@ const CSS = `
 .d3d .rail-foot button{flex:1;font-size:11px;padding:5px 0}
 
 /* ---------- monitor ---------- */
-.d3d .monitor{flex:1;position:relative;min-height:0;background:#0c0e13;overflow:hidden;border-radius:var(--radius)}
+/*
+ * The monitor background must match the stage's own background exactly. It was a separately
+ * chosen near-black, so the letterbox bars around a shot read as a thick black frame drawn
+ * around the picture instead of simply being empty space.
+ */
+.d3d .monitor{flex:1;position:relative;min-height:0;background:#11141b;overflow:hidden;border-radius:var(--radius)}
 .d3d .stagebox{position:absolute;inset:0}
 .d3d .stagebox canvas{display:block;width:100%;height:100%}
 .d3d .framebox{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);pointer-events:none}
@@ -891,8 +896,8 @@ const CSS = `
 .d3d .adoptbar strong{color:var(--accent);font-weight:600}
 
 /* ---------- transport ---------- */
-.d3d .transport{display:flex;align-items:center;gap:8px;height:28px;flex:0 0 28px;padding:0 8px;background:var(--bg-header);border-top:1px solid #000;border-bottom:1px solid #000;font-size:11px}
-.d3d .transport .tc{font:600 12px/1 "Cascadia Mono",Consolas,ui-monospace,monospace;color:#e6e6e6;background:#0d0d0d;border:1px solid #333;border-radius:2px;padding:3px 7px;letter-spacing:.06em}
+.d3d .transport{display:flex;align-items:center;gap:8px;height:28px;flex:0 0 28px;padding:0 8px;background:var(--bg-header);border-top:1px solid var(--line);border-bottom:1px solid var(--line);font-size:11px}
+.d3d .transport .tc{font:600 12px/1 "Cascadia Mono",Consolas,ui-monospace,monospace;color:var(--text);background:var(--bg-field);border:1px solid var(--line);border-radius:var(--radius-sm);padding:3px 8px;letter-spacing:.06em}
 .d3d .transport .tc small{color:#7a7a7a;font-weight:400;margin-left:3px}
 .d3d .transport .seg{display:flex;gap:1px}
 .d3d .transport .seg button{padding:3px 8px;font-size:11px}
@@ -900,19 +905,19 @@ const CSS = `
 .d3d .respick select{padding:2px 4px;font-size:11px}
 
 /* ---------- timeline ---------- */
-.d3d .tl{flex:0 0 auto;display:flex;flex-direction:column;background:var(--bg-timeline);border-top:1px solid #000;min-height:172px;max-height:46%;overflow:hidden}
-.d3d .tl-head{display:flex;align-items:center;gap:6px;padding:3px 8px;background:var(--bg-header);border-bottom:1px solid #000;flex-wrap:nowrap;min-height:28px}
+.d3d .tl{flex:0 0 auto;display:flex;flex-direction:column;background:var(--bg-panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);min-height:168px;max-height:46%;overflow:hidden;margin:0 8px 8px}
+.d3d .tl-head{display:flex;align-items:center;gap:6px;padding:5px 10px;background:transparent;border-bottom:1px solid var(--line);flex-wrap:nowrap;min-height:34px}
 .d3d .tl-transport{display:flex;align-items:center;gap:3px}
 .d3d .tl-transport button{padding:2px 8px;font-size:11px}
-.d3d .tl-clock{font:600 12px/1.35 "Cascadia Mono",Consolas,ui-monospace,monospace;color:#f0f0f0;margin-left:6px;letter-spacing:.05em;background:#0d0d0d;border:1px solid #3a3a3a;border-radius:2px;padding:2px 7px}
-.d3d .tl-clock em{font-style:normal;color:#7d7d7d;margin-left:5px;font-weight:400}
+.d3d .tl-clock{font:600 12px/1.35 "Cascadia Mono",Consolas,ui-monospace,monospace;color:var(--text);margin-left:8px;letter-spacing:.05em;background:var(--bg-field);border:1px solid var(--line);border-radius:var(--radius-sm);padding:3px 8px}
+.d3d .tl-clock em{font-style:normal;color:var(--text-faint);margin-left:6px;font-weight:400}
 .d3d .tl-field{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--text-faint);margin-left:10px}
 .d3d .tl-field input{width:52px;padding:2px 4px;font-size:11px}
 .d3d .tl-body{flex:1;min-height:0;display:flex;overflow:auto}
-.d3d .tl-labels{width:188px;flex:0 0 188px;background:var(--bg-timeline);border-right:1px solid #262626;position:sticky;left:0;z-index:2}
-.d3d .tl-label-head{height:22px;display:flex;align-items:center;padding:0 8px;font-size:10px;letter-spacing:.05em;color:var(--text-faint);background:var(--bg-ruler);border-bottom:1px solid #262626}
-.d3d .tl-groupname{height:18px;display:flex;align-items:center;gap:5px;padding:0 8px;font-size:10px;font-weight:600;color:var(--text-dim);background:#383838;border-bottom:1px solid #2b2b2b;white-space:nowrap;overflow:hidden}
-@media (prefers-color-scheme: light){ .d3d .tl-groupname{background:#cfcfcf;border-bottom-color:#bcbcbc} }
+.d3d .tl-labels{width:188px;flex:0 0 188px;background:var(--bg-panel);border-right:1px solid var(--line);position:sticky;left:0;z-index:2}
+.d3d .tl-label-head{height:22px;display:flex;align-items:center;padding:0 8px;font-size:10px;letter-spacing:.05em;color:var(--text-faint);background:var(--bg-field);border-bottom:1px solid var(--line)}
+.d3d .tl-groupname{height:18px;display:flex;align-items:center;gap:5px;padding:0 8px;font-size:10px;font-weight:600;color:var(--text-dim);background:var(--bg-row-alt);border-bottom:1px solid var(--line);white-space:nowrap;overflow:hidden}
+
 .d3d .tl-rowlabel{height:22px;display:flex;align-items:center;gap:5px;padding:0 8px 0 10px;font-size:11px;cursor:pointer;color:var(--text-dim);white-space:nowrap;overflow:hidden}
 /* A colour chip per channel, as Blender colours its animated property rows. */
 .d3d .tl-rowlabel .rowbar{flex:0 0 3px;height:12px;border-radius:1px;background:#6f6f6f}
@@ -925,18 +930,18 @@ const CSS = `
 .d3d .tl-rowlabel .rowbar.target{background:#c8a44a}
 .d3d .tl-rowlabel .rowbar.light{background:#d1b45f}
 .d3d .tl-rowlabel .rn{flex:1;overflow:hidden;text-overflow:ellipsis}
-.d3d .tl-rowlabel:hover{background:#454545;color:var(--text)}
-@media (prefers-color-scheme: light){ .d3d .tl-rowlabel:hover{background:#c9c9c9;color:var(--text)} }
+.d3d .tl-rowlabel:hover{background:var(--bg-control);color:var(--text)}
+
 .d3d .tl-rowlabel.on{background:var(--sel);color:#fff}
 .d3d .tl-rowlabel.on em{color:#dbe6f5}
 .d3d .tl-rowlabel em{font-style:normal;font-size:10px;color:var(--text-faint)}
 .d3d .tl-lanes{flex:1;position:relative;min-width:0;cursor:ew-resize}
-.d3d .tl-ruler{height:22px;position:relative;background:var(--bg-ruler);border-bottom:1px solid #262626;cursor:ew-resize;overflow:hidden}
+.d3d .tl-ruler{height:22px;position:relative;background:var(--bg-field);border-bottom:1px solid var(--line);cursor:ew-resize;overflow:hidden}
 .d3d .tl-tick{position:absolute;top:0;height:6px;border-left:1px solid #565656}
 .d3d .tl-tick.major{height:100%;border-left-color:#7a7a7a}
 .d3d .tl-tick em{position:absolute;left:3px;top:4px;font:10px/1 "Cascadia Mono",Consolas,ui-monospace,monospace;color:#9a9a9a;white-space:nowrap;letter-spacing:.02em}
-.d3d .tl-lane{height:22px;position:relative;border-bottom:1px solid rgba(0,0,0,.22)}
-.d3d .tl-lane:nth-child(odd){background:rgba(255,255,255,.022)}
+.d3d .tl-lane{height:22px;position:relative;border-bottom:1px solid var(--line)}
+.d3d .tl-lane:nth-child(odd){background:var(--bg-row-alt)}
 .d3d .tl-track{position:absolute;left:8px;right:8px;top:0;bottom:0}
 .d3d .tl-key{position:absolute;top:50%;width:9px;height:9px;margin:-5px 0 0 -4.5px;background:var(--key);border:1px solid #1a1a1a;cursor:pointer;border-radius:1px}
 .d3d .tl-key:hover{background:#fff}
@@ -958,7 +963,7 @@ const CSS = `
 /* Near either end the label would hang outside the lane column, so it is pinned inside. */
 .d3d .tl-playhead b.at-start{left:0;transform:translateX(0)}
 .d3d .tl-playhead b.at-end{left:auto;right:0;transform:translateX(0)}
-.d3d .tl-menu{position:fixed;z-index:70;display:flex;flex-direction:column;min-width:150px;padding:3px;border:1px solid #000;border-radius:3px;background:#282828;box-shadow:0 6px 20px rgba(0,0,0,.6)}
+.d3d .tl-menu{position:fixed;z-index:70;display:flex;flex-direction:column;min-width:150px;padding:3px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--bg-panel);box-shadow:var(--shadow)}
 .d3d .tl-menu .menu-label{padding:3px 8px 2px;font-size:10px;letter-spacing:.05em;color:#7a7a7a}
 .d3d .tl-menu button{justify-content:flex-start;text-align:left;border:0;background:transparent;padding:4px 8px;border-radius:2px;font-size:11px}
 .d3d .tl-menu button:hover{background:var(--sel);color:#fff}
@@ -1001,9 +1006,9 @@ const CSS = `
 .d3d .addrow{display:flex;flex-wrap:wrap;gap:3px;margin-top:5px}
 
 /* ---------- shots ---------- */
-.d3d .shots{display:flex;gap:5px;align-items:flex-end;padding:4px 8px;background:var(--bg-header);border-top:1px solid #000;overflow-x:auto}
+.d3d .shots{display:flex;gap:6px;align-items:flex-end;padding:6px 8px;background:transparent;border-top:1px solid var(--line);overflow-x:auto}
 .d3d .shots figure{margin:0;cursor:pointer;text-align:center}
-.d3d .shots img{width:54px;height:auto;display:block;border:1px solid #000;background:#1d1d1d}
+.d3d .shots img{width:54px;height:auto;display:block;border:1px solid var(--line);border-radius:4px;background:var(--bg-field)}
 .d3d .shots figcaption{font-size:9px;color:var(--text-faint);margin-top:1px}
 .d3d .shotpath{display:flex;align-items:center;gap:4px;margin-left:auto;font-size:10px;max-width:40%}
 .d3d .shotpath code{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-faint)}
@@ -1734,7 +1739,14 @@ function Director() {
 
         // Clear the whole canvas first: the letterbox bars must not keep an older frame,
         // which happens as soon as the aspect changes and the drawn rect shrinks.
-        const bar = sc.userData.palette ? sc.userData.palette.bg : 0x0e151d;
+        /*
+         * The letterbox is painted in the stage's own background colour, not a separate black.
+         *
+         * With a near-black bar the framing read as a heavy black border around the shot — the
+         * single most "unfinished" looking element on screen. Using the same colour as the
+         * viewport makes the bars disappear into the stage, so the shot simply floats.
+         */
+        const bar = sc.userData.palette ? sc.userData.palette.bg : 0x11141b;
         renderer.setScissorTest(false);
         renderer.setViewport(0, 0, w, hgt);
         renderer.setClearColor(bar, 1);
