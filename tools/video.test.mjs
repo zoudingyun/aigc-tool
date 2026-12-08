@@ -133,7 +133,7 @@ await page.waitForTimeout(1600);
    * free view the panel draws through the free camera and the shot's track has no effect on
    * the pixels.
    */
-  await page.getByRole('button', { name: '机位', exact: true }).click();
+  await page.locator('#panel-host .topbar button[aria-label="机位视角"]').click();
   await page.waitForTimeout(600);
 
   const signature = () =>
@@ -173,7 +173,7 @@ await page.waitForTimeout(1600);
    * The label depends on which route the panel picked, so match either form. This page has no
    * server assembly route and no WebCodecs, so it should land on the preview.
    */
-  const button = page.getByRole('button', { name: /导出视频|预览视频/ });
+  const button = page.locator('#panel-host .topbar button[aria-label="导出视频"]');
   check('the toolbar offers a video export', (await button.count()) === 1);
 
   const started = Date.now();

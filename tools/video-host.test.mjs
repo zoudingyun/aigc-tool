@@ -101,7 +101,7 @@ await page.evaluate(() => {
   window.ReactDOM.createRoot(h).render(window.React.createElement(e.component, {}));
 });
 await page.waitForTimeout(1600);
-await page.getByRole('button', { name: '机位', exact: true }).click();
+await page.locator('#panel-host .topbar button[aria-label="机位视角"]').click();
 await page.waitForTimeout(400);
 
 /*
@@ -109,7 +109,7 @@ await page.waitForTimeout(400);
  * form rather than pinning one: this host has no ffmpeg route wired in the test, so the panel
  * falls back to whichever encoder the page has.
  */
-await page.getByRole('button', { name: /导出视频|预览视频/ }).click();
+await page.locator('#panel-host .topbar button[aria-label="导出视频"]').click();
 await page.waitForFunction(() => {
   const t = (document.querySelector('#panel-host .statusbar, #panel-host .status') || {}).textContent || '';
   // All three routes end with their own wording: server assembly, in-page encoding, or preview.

@@ -175,7 +175,7 @@ async function lastZipFiles() {
   await page.evaluate(() => {
     window.__zips.length = 0;
   });
-  await q('button:text-is("分镜")').click();
+  await q('button[aria-label="导出分镜稿"]').click();
   await page.waitForTimeout(2500);
 
   const files = await lastZipFiles();

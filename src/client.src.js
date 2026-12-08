@@ -714,6 +714,54 @@ function CubeGlyph(props) {
   );
 }
 
+/*
+ * Icon set.
+ *
+ * Text-only toolbar buttons are what made the panel read as a debug dashboard: every control is
+ * a word, so nothing is scannable at a glance and the labels dominate the chrome. These are
+ * plain stroked paths on a 24-unit grid, drawn with the same weight so the row reads as one set.
+ */
+const ICONS = {
+  free: ['M12 3v3M12 18v3M3 12h3M18 12h3', 'M12 8.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6'],
+  camera: ['M3 7h11v10H3z', 'M14 10.5 21 7v10l-7-3.5', 'M7.5 7V4.5h4V7'],
+  move: ['M12 3v18M3 12h18', 'M12 3 9.5 6M12 3l2.5 3M12 21l-2.5-3M12 21l2.5-3', 'M3 12l3-2.5M3 12l3 2.5M21 12l-3-2.5M21 12l-3 2.5'],
+  rotate: ['M20 12a8 8 0 1 1-2.4-5.7', 'M20 4v4.2h-4.2'],
+  scale: ['M4 20 20 4', 'M4 20v-5.5M4 20h5.5', 'M20 4v5.5M20 4h-5.5'],
+  thirds: ['M4 4h16v16H4z', 'M9.33 4v16M14.66 4v16M4 9.33h16M4 14.66h16'],
+  timeline: ['M3 6h18M3 18h18', 'M6 12h4M12 12h3M17 12h2'],
+  panel: ['M4 4h16v16H4z', 'M10 4v16'],
+  undo: ['M4 9h10a5 5 0 0 1 0 10H8', 'M4 9l4-4M4 9l4 4'],
+  reset: ['M4 12a8 8 0 1 0 2.4-5.7', 'M4 4v4.2h4.2'],
+  save: ['M5 4h11l3 3v13H5z', 'M8 4v5h7V4', 'M8 20v-6h8v6'],
+  board: ['M4 5h6v6H4zM14 5h6v6h-6zM4 13h6v6H4zM14 13h6v6h-6z'],
+  video: ['M4 7h11v10H4z', 'M15 10.5 20 7v10l-5-3.5'],
+  image: ['M4 5h16v14H4z', 'M4 15l4.5-4.5 3.5 3.5 3-3L20 15', 'M8.5 9.2a.9.9 0 1 0 0-1.8.9.9 0 0 0 0 1.8'],
+  frames: ['M4 5h16v14H4z', 'M8 5v14M16 5v14', 'M4 12h16'],
+  window: ['M3 5h18v14H3z', 'M3 9h18', 'M6 7h.01M8.5 7h.01'],
+};
+
+function Icon(props) {
+  const size = props.size || 16;
+  const paths = ICONS[props.name] || [];
+  const h = (...args) => React.createElement(...args);
+  return h(
+    'svg',
+    {
+      width: size,
+      height: size,
+      viewBox: '0 0 24 24',
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth: props.weight || 1.6,
+      strokeLinecap: 'round',
+      strokeLinejoin: 'round',
+      'aria-hidden': true,
+      className: 'icon',
+    },
+    paths.map((d, i) => h('path', { key: i, d })),
+  );
+}
+
 /* ---------------- styles ---------------- */
 
 /*
@@ -817,12 +865,29 @@ const CSS = `
 .d3d .rail-foot button{flex:1;font-size:11px;padding:5px 0}
 
 /* ---------- monitor ---------- */
-.d3d .monitor{flex:1;position:relative;min-height:0;background:#101116;overflow:hidden;border-radius:var(--radius)}
+.d3d .monitor{flex:1;position:relative;min-height:0;background:#0c0e13;overflow:hidden;border-radius:var(--radius)}
 .d3d .stagebox{position:absolute;inset:0}
 .d3d .stagebox canvas{display:block;width:100%;height:100%}
 .d3d .framebox{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);pointer-events:none}
 .d3d .hint{position:absolute;left:12px;bottom:10px;font-size:10px;color:#8a8a8a;pointer-events:none}
-.d3d .adoptbar{position:absolute;left:50%;transform:translateX(-50%);top:10px;display:flex;align-items:center;gap:10px;padding:6px 12px;border-radius:var(--radius);background:var(--bg-panel);border:1px solid var(--line);font-size:11px;white-space:nowrap;box-shadow:var(--shadow)}
+
+/*
+ * Viewfinder furniture.
+ *
+ * These controls used to live in a separate bar under the canvas, which cost a whole row of
+ * height and made the layout read as stacked panels. They float over the image instead, the way
+ * a camera HUD does, so the stage keeps its area and the chrome stays out of the way.
+ */
+.d3d .vf-top{position:absolute;left:12px;top:12px;display:flex;align-items:center;gap:6px;z-index:3}
+.d3d .vf-chip{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:13px;background:rgba(12,14,19,.72);border:1px solid rgba(255,255,255,.09);color:#cfd5e2;font-size:11px;font-weight:500;backdrop-filter:blur(8px);white-space:nowrap}
+.d3d .vf-chip.dim{color:#8b93a4;font-weight:400}
+.d3d .vf-chip label{color:#7c8496;font-size:10px}
+.d3d .vf-chip select{height:20px;padding:0 4px;font-size:11px;background:transparent;border:0;color:#cfd5e2;border-radius:4px}
+.d3d .vf-chip select:focus{box-shadow:none;border:0}
+.d3d .vf-hint{position:absolute;left:14px;bottom:12px;font-size:10px;color:rgba(255,255,255,.34);pointer-events:none;z-index:3}
+.d3d .vf-status{position:absolute;right:14px;bottom:10px;max-width:60%;padding:5px 12px;border-radius:13px;background:rgba(12,14,19,.72);border:1px solid rgba(255,255,255,.09);color:#aab2c2;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;backdrop-filter:blur(8px);z-index:3}
+.d3d .vf-status.bad{color:#ff9a9a;border-color:rgba(229,72,77,.4)}
+.d3d .adoptbar{position:absolute;left:50%;transform:translateX(-50%);top:12px;display:flex;align-items:center;gap:10px;padding:6px 12px;border-radius:var(--radius);background:rgba(20,23,31,.9);border:1px solid var(--line);font-size:11px;white-space:nowrap;box-shadow:var(--shadow);z-index:4;backdrop-filter:blur(8px)}
 .d3d .adoptbar strong{color:var(--accent);font-weight:600}
 
 /* ---------- transport ---------- */
@@ -3396,12 +3461,20 @@ function Director() {
     h(
       'div',
       { className: 'topbar' },
-      h('div', { className: 'brand' }, h(CubeGlyph, { size: 15 }), h('span', null, '3D 导演台')),
+      h('div', { className: 'brand' }, h(CubeGlyph, { size: 16 }), h('span', null, '导演台')),
       h(
         'div',
         { className: 'group' },
-        h('button', { className: view === 'free' ? 'on' : '', onClick: () => setView('free') }, '自由'),
-        h('button', { className: view === 'cam' ? 'on' : '', onClick: () => setView('cam') }, '机位'),
+        h(
+          'button',
+          { className: view === 'free' ? 'on' : '', onClick: () => setView('free'), title: '自由视角', 'aria-label': '自由视角' },
+          h(Icon, { name: 'free' }),
+        ),
+        h(
+          'button',
+          { className: view === 'cam' ? 'on' : '', onClick: () => setView('cam'), title: '机位视角', 'aria-label': '机位视角' },
+          h(Icon, { name: 'camera' }),
+        ),
       ),
       h(
         'div',
@@ -3414,8 +3487,10 @@ function Director() {
               className: gizmoMode === mode ? 'on' : '',
               disabled: !selected || view !== 'free',
               onClick: () => setGizmoMode(mode),
+              title: `${text}（选中物体后可用）`,
+              'aria-label': text,
             },
-            text,
+            h(Icon, { name: mode === 'translate' ? 'move' : mode === 'rotate' ? 'rotate' : 'scale' }),
           ),
         ),
       ),
@@ -3429,11 +3504,20 @@ function Director() {
             disabled: view !== 'cam',
             title: view === 'cam' ? '三分构图参考线' : '三分线属于机位取景，切到「机位」后可用',
             onClick: () => setShowFrame((v) => !v),
+            'aria-label': '三分线',
           },
-          '三分线',
+          h(Icon, { name: 'thirds' }),
         ),
-        h('button', { className: showTimeline ? 'on' : '', onClick: () => setShowTimeline((v) => !v) }, '时间轴'),
-        h('button', { className: showLeft ? 'on' : '', onClick: () => setShowLeft((v) => !v), title: '显示或隐藏左侧项目树' }, '项目'),
+        h(
+          'button',
+          { className: showTimeline ? 'on' : '', onClick: () => setShowTimeline((v) => !v), title: '时间轴', 'aria-label': '时间轴' },
+          h(Icon, { name: 'timeline' }),
+        ),
+        h(
+          'button',
+          { className: showLeft ? 'on' : '', onClick: () => setShowLeft((v) => !v), title: '项目树', 'aria-label': '项目树' },
+          h(Icon, { name: 'panel' }),
+        ),
       ),
       h('span', { className: 'spacer' }),
       /* Progress bar: only present while an export is running. */
@@ -3447,14 +3531,14 @@ function Director() {
       h(
         'div',
         { className: 'group' },
-        h('button', { onClick: undo, disabled: !!busy, title: '撤销（Ctrl+Z）' }, '撤销'),
-        h('button', { onClick: resetScene, disabled: !!busy }, '重置'),
+        h('button', { onClick: undo, disabled: !!busy, title: '撤销（Ctrl+Z）', 'aria-label': '撤销' }, h(Icon, { name: 'undo' })),
+        h('button', { onClick: resetScene, disabled: !!busy, title: '重置场景', 'aria-label': '重置' }, h(Icon, { name: 'reset' })),
       ),
       h(
         'div',
         { className: 'group' },
-        h('button', { onClick: saveScene, disabled: !!busy }, '保存场景'),
-        h('button', { onClick: exportStoryboard, disabled: !!busy }, '分镜'),
+        h('button', { onClick: saveScene, disabled: !!busy, title: '保存场景', 'aria-label': '保存场景' }, h(Icon, { name: 'save' })),
+        h('button', { onClick: exportStoryboard, disabled: !!busy, title: '导出分镜稿', 'aria-label': '导出分镜稿' }, h(Icon, { name: 'board' })),
         h(
           'button',
           {
@@ -3468,24 +3552,30 @@ function Director() {
                   : videoRoute === 'preview'
                     ? '本环境无精确编码器，将实时采集为预览视频（帧率与时长不精确）'
                     : '本环境没有可用的视频编码方式，请改用「PNG 序列」',
+            'aria-label': '导出视频',
           },
-          busy === 'video' ? '渲染中…' : videoRoute === 'preview' ? '预览视频' : '导出视频',
+          h(Icon, { name: 'video' }),
         ),
         h(
           'button',
-          { onClick: exportSequence, disabled: !!busy, title: '逐帧精确渲染 PNG 序列，供外部编码成片' },
-          busy === 'sequence' ? '序列中…' : 'PNG 序列',
+          { onClick: exportSequence, disabled: !!busy, title: '逐帧精确渲染 PNG 序列，供外部编码成片', 'aria-label': '导出 PNG 序列' },
+          h(Icon, { name: 'frames' }),
         ),
-        h('button', { className: 'primary', onClick: exportPasses, disabled: !!busy }, '导出参考图'),
+        h(
+          'button',
+          { className: 'primary', onClick: exportPasses, disabled: !!busy, title: '导出参考图（depth / normal / canny / seg / beauty）', 'aria-label': '导出参考图' },
+          h(Icon, { name: 'image' }),
+        ),
         h(
           'button',
           {
             className: detached ? 'on' : '',
             disabled: detachBusy,
             title: detached ? '聚焦已打开的独立窗口' : '在独立窗口中打开',
+            'aria-label': '独立窗口',
             onClick: () => (detached ? openDetached() : openDetached()),
           },
-          detached ? '独立窗口 ●' : '⤢ 独立窗口',
+          h(Icon, { name: 'window' }),
         ),
       ),
     ),
@@ -3590,6 +3680,35 @@ function Director() {
           'div',
           { className: 'monitor' },
           h('div', { className: 'stagebox', ref: boxRef }),
+
+          /* Floating viewfinder furniture: overlays instead of a separate control bar. */
+          h(
+            'div',
+            { className: 'vf-top' },
+            h(
+              'span',
+              { className: 'vf-chip' },
+              h(Icon, { name: view === 'cam' ? 'camera' : 'free', size: 13 }),
+              h('span', null, view === 'cam' ? activeCamera ? activeCamera.name : '机位' : '自由视角'),
+            ),
+            h(
+              'span',
+              { className: 'vf-chip' },
+              h('label', null, '长边'),
+              h(
+                'select',
+                { value: String(resolution), onChange: (e) => setResolution(Number(e.target.value)) },
+                [512, 768, 1024, 1536].map((n) => h('option', { key: n, value: String(n) }, String(n))),
+              ),
+            ),
+            activeCamera &&
+              h(
+                'span',
+                { className: 'vf-chip dim' },
+                `${Math.round(activeCamera.fov)}° · ${activeCamera.aspect.toFixed(2)}:1`,
+              ),
+          ),
+
           showFrame &&
             view === 'cam' &&
             shotRect &&
@@ -3613,31 +3732,13 @@ function Director() {
             ),
           h(
             'div',
-            { className: 'hint' },
+            { className: 'vf-hint' },
             fatal || (view === 'cam' ? '机位视角 · 与导出画面一致' : '左键旋转 · 滚轮缩放 · 右键平移'),
           ),
-        ),
-        h(
-          'div',
-          { className: 'transport' },
-          h('span', { className: 'respick' }, '长边',
-            h(
-              'select',
-              { value: String(resolution), onChange: (e) => setResolution(Number(e.target.value)) },
-              [512, 768, 1024, 1536].map((n) => h('option', { key: n, value: String(n) }, String(n))),
-            ),
-          ),
-          h('span', { style: { flex: 1 } }),
+          /* Status floats on the viewfinder so it is never scrolled away or pushed off-screen. */
           h(
-            'span',
-            { className: 'respick' },
-            activeCamera
-              ? activeCamera.name + ' · ' + Math.round(activeCamera.fov) + '° · ' + activeCamera.aspect.toFixed(2) + ':1'
-              : '无机位',
-          ),
-          h(
-            'span',
-            { className: `statusbar${status.bad ? ' bad' : ''}`, style: { border: 0, background: 'transparent', padding: 0 } },
+            'div',
+            { className: `vf-status statusbar${status.bad ? ' bad' : ''}`, title: status.text || '就绪' },
             status.text || '就绪',
           ),
         ),

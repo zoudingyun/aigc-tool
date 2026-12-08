@@ -132,7 +132,7 @@ await page.evaluate(() => {
 await page.waitForTimeout(1600);
 
 /* Camera view shows the shot exactly as it will export. */
-await page.getByRole('button', { name: '机位', exact: true }).click();
+await page.locator('#panel-host .topbar button[aria-label="机位视角"]').click();
 await page.waitForTimeout(700);
 
 /* ---- 2. no blue marker box in the exported frame ---- */
@@ -205,7 +205,7 @@ await page.waitForTimeout(700);
   const before = await page.evaluate(() => !!document.querySelector('#panel-host .progress'));
   check('no progress bar is shown while idle', before === false, String(before));
 
-  await page.getByRole('button', { name: /导出视频|预览视频/ }).click();
+  await page.locator('#panel-host .topbar button[aria-label="导出视频"]').click();
   // Sampling right after the click catches the bar while frames are being produced.
   const during = await page.waitForFunction(
     () => !!document.querySelector('#panel-host .progress'),

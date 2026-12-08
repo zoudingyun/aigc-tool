@@ -172,10 +172,10 @@ const scene = () =>
 
 /* ---- the timeline can be hidden ---- */
 {
-  await page.locator('#panel-host button:text-is("时间轴")').click();
+  await page.locator('#panel-host button[aria-label="时间轴"]').click();
   await page.waitForTimeout(400);
   check('the toolbar toggle hides the timeline', (await q('.tl').count()) === 0);
-  await page.locator('#panel-host button:text-is("时间轴")').click();
+  await page.locator('#panel-host button[aria-label="时间轴"]').click();
   await page.waitForTimeout(400);
   check('the toggle brings it back', (await q('.tl').count()) === 1);
 }

@@ -67,7 +67,8 @@ for (const width of [1400, 1180, 1000]) {
     const buttons = [...document.querySelectorAll('#panel-host .topbar button')].map((b) => {
       const r = b.getBoundingClientRect();
       return {
-        text: b.textContent.trim(),
+        // Toolbar buttons are icons now, so identify them by accessible name rather than text.
+        text: b.getAttribute('aria-label') || b.textContent.trim(),
         left: Math.round(r.left),
         right: Math.round(r.right),
         top: Math.round(r.top),
@@ -81,7 +82,7 @@ for (const width of [1400, 1180, 1000]) {
     return { buttons, toolbarHeight: Math.round(toolbar.height), viewportTop: Math.round(viewport.top), viewportHeight: Math.round(viewport.height) };
   });
 
-  const names = ['自由', '机位', '三分线', '撤销', '重置', '保存场景', '分镜', '导出参考图'];
+  const names = ['自由视角', '机位视角', '三分线', '撤销', '重置', '保存场景', '导出分镜稿', '导出参考图'];
   const found = measured.buttons.map((b) => b.text);
   check(`${width}px: all toolbar controls are rendered`, names.every((n) => found.includes(n)), found.join('|'));
 

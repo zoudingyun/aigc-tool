@@ -138,7 +138,7 @@ await fsp.writeFile(
 
     setTimeout(async () => {
       await waitFor('#root canvas', 100);
-      const btn = [...document.querySelectorAll('#root button')].find((b) => /导出视频|预览视频/.test(b.textContent));
+      const btn = document.querySelector('#root .topbar button[aria-label="导出视频"]');
       if (!btn) { report({ ok: false, why: 'no export button' }); return; }
       btn.click();
       const settle = async (n) => {

@@ -89,11 +89,11 @@ await page.evaluate(() => {
 await page.waitForTimeout(1200);
 
 // Switch to the camera view so the captured framing matches what a user would export.
-await page.locator('#panel-host button:text-is("机位")').click();
+await page.locator('#panel-host button[aria-label="机位视角"]').click();
 await page.waitForTimeout(400);
 await page.screenshot({ path: join(outDir, 'panel.png') });
 
-await page.locator('#panel-host button:text-is("导出参考图")').click();
+await page.locator('#panel-host button[aria-label="导出参考图"]').click();
 await page.waitForTimeout(4000);
 
 // Pull the entry bytes straight out of the archive the panel built.

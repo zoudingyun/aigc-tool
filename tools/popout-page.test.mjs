@@ -110,7 +110,7 @@ await page.waitForTimeout(2000);
       calls.push({ url, headers: Object.keys((init && init.headers) || {}) });
       return Promise.resolve(new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }));
     };
-    const button = [...document.querySelectorAll('#root .topbar button')].find((b) => b.textContent.includes('导出参考图'));
+    const button = document.querySelector('#root .topbar button[aria-label="导出参考图"]');
     button?.click();
     await new Promise((r) => setTimeout(r, 900));
     window.fetch = original;

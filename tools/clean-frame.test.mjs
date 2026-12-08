@@ -95,13 +95,13 @@ const countBlueish = () =>
 const freeBlue = await countBlueish();
 check('the camera marker is drawn in the free view', freeBlue > 100, `blue pixels ${freeBlue}`);
 
-await page.locator('#panel-host button:text-is("机位")').click();
+await page.locator('#panel-host button[aria-label="机位视角"]').click();
 await page.waitForTimeout(700);
 
 const camBlue = await countBlueish();
 check('no camera marker leaks into the camera view', camBlue === 0, `blue pixels ${camBlue}`);
 
-await page.locator('#panel-host button:text-is("自由")').click();
+await page.locator('#panel-host button[aria-label="自由视角"]').click();
 await page.waitForTimeout(500);
 const backBlue = await countBlueish();
 check('the marker returns when going back to the free view', backBlue > 100, `blue pixels ${backBlue}`);

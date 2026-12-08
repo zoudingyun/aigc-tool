@@ -196,7 +196,7 @@ await page.waitForTimeout(300);
   await q('button:text-is("+ 人形")').click();
   await page.waitForTimeout(250);
   const added = await page.evaluate(() => document.querySelectorAll('#panel-host .rowitem').length);
-  await q('button:text-is("撤销")').click();
+  await q('button[aria-label="撤销"]').click();
   await page.waitForTimeout(250);
   const restored = await page.evaluate(() => document.querySelectorAll('#panel-host .rowitem').length);
   check('undo removes the object that was just added', added === before + 1 && restored === before, `${before} -> ${added} -> ${restored}`);
@@ -209,7 +209,7 @@ await page.waitForTimeout(300);
     window.__posted.length = 0;
     window.__lastZip = null;
   });
-  await q('button:text-is("导出参考图")').click();
+  await q('button[aria-label="导出参考图"]').click();
   await page.waitForTimeout(3500);
 
   const state = await page.evaluate(() => ({
@@ -262,7 +262,7 @@ await page.waitForTimeout(300);
 /* ---- 6. portrait framing keeps a tall, not squashed, box ---- */
 {
   // The guide only renders in the camera view, so switch there first.
-  await page.locator('#panel-host button:text-is("机位")').click();
+  await page.locator('#panel-host button[aria-label="机位视角"]').click();
   await page.waitForTimeout(350);
   await page.evaluate(() => {
     const select = [...document.querySelectorAll('#panel-host .insp select')].find((s) =>

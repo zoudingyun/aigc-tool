@@ -114,37 +114,38 @@ const readBox = () =>
   check('thirds guide is hidden in the free view', inFree === null, JSON.stringify(inFree));
 
   const toggleStateFree = await page.evaluate(() => {
-    const btn = [...document.querySelectorAll('#panel-host .topbar button')].find((b) => b.textContent.trim() === '三分线');
+    // Icon-only buttons are found by accessible name; their text content is just an SVG.
+    const btn = document.querySelector('#panel-host .topbar button[aria-label="三分线"]');
     return { disabled: btn.disabled, title: btn.title, primary: btn.className.includes('primary') };
   });
   check('the toggle is disabled in the free view', toggleStateFree.disabled === true, JSON.stringify(toggleStateFree));
   check('the toggle explains why it is unavailable', /机位/.test(toggleStateFree.title || ''), toggleStateFree.title);
 
-  await page.locator('#panel-host button:text-is("机位")').click();
+  await page.locator('#panel-host button[aria-label="机位视角"]').click();
   await page.waitForTimeout(400);
   const inCam = await readBox();
   check('thirds guide appears in the camera view', inCam !== null, JSON.stringify(inCam));
 
   const toggleStateCam = await page.evaluate(() => {
-    const btn = [...document.querySelectorAll('#panel-host .topbar button')].find((b) => b.textContent.trim() === '三分线');
+    const btn = document.querySelector('#panel-host .topbar button[aria-label="三分线"]');
     return { disabled: btn.disabled, primary: btn.className.includes('on') };
   });
   check('the toggle is enabled in the camera view', toggleStateCam.disabled === false, JSON.stringify(toggleStateCam));
   check('the toggle reads as active while the guide shows', toggleStateCam.primary === true, JSON.stringify(toggleStateCam));
 
   // The toolbar toggle must switch it off inside the camera view.
-  await page.locator('#panel-host button:text-is("三分线")').click();
+  await page.locator('#panel-host button[aria-label="三分线"]').click();
   await page.waitForTimeout(300);
   const off = await readBox();
   check('the toggle hides the guide in the camera view', off === null, JSON.stringify(off));
 
-  await page.locator('#panel-host button:text-is("三分线")').click();
+  await page.locator('#panel-host button[aria-label="三分线"]').click();
   await page.waitForTimeout(300);
   const backOn = await readBox();
   check('the toggle brings the guide back', backOn !== null, JSON.stringify(backOn));
 
   // Switching back to the free view must hide it again.
-  await page.locator('#panel-host button:text-is("自由")').click();
+  await page.locator('#panel-host button[aria-label="自由视角"]').click();
   await page.waitForTimeout(300);
   const freeAgain = await readBox();
   check('returning to the free view hides the guide again', freeAgain === null, JSON.stringify(freeAgain));
@@ -152,7 +153,7 @@ const readBox = () =>
 
 for (const aspect of ['16:9', '9:16', '4:3', '1:1', '2.39:1']) {
   // The guide only renders in the camera view now.
-  await page.locator('#panel-host button:text-is("机位")').click();
+  await page.locator('#panel-host button[aria-label="机位视角"]').click();
   await page.waitForTimeout(250);
   await setAspect(aspect);
   const box = await readBox();
@@ -170,7 +171,7 @@ for (const aspect of ['16:9', '9:16', '4:3', '1:1', '2.39:1']) {
 {
   // The aspect loop above leaves the camera at 2.39:1; start from a known value.
   await setAspect('16:9');
-  await page.locator('#panel-host button:text-is("机位")').click();
+  await page.locator('#panel-host button[aria-label="机位视角"]').click();
   await page.waitForTimeout(400);
 
   const read = () =>
@@ -212,13 +213,13 @@ for (const aspect of ['16:9', '9:16', '4:3', '1:1', '2.39:1']) {
   check('9:16 guide keeps a tall ratio', Math.abs(tall.ratio - 0.5625) < 0.02, String(tall.ratio));
 
   await setAspect('16:9');
-  await page.locator('#panel-host button:text-is("自由")').click();
+  await page.locator('#panel-host button[aria-label="自由视角"]').click();
   await page.waitForTimeout(300);
 }
 
 /* ---- new objects must not spawn inside each other ---- */
 {
-  await page.locator('#panel-host button:text-is("自由")').click();
+  await page.locator('#panel-host button[aria-label="自由视角"]').click();
   await page.waitForTimeout(250);
   await setAspect('16:9');
   // Select nothing so the spawn point comes from the view target.

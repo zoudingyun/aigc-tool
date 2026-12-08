@@ -81,15 +81,18 @@ const q = (sel) => page.locator(`#panel-host ${sel}`);
 
 /* ---- gizmo mode buttons ---- */
 {
+  // Icon-only buttons expose their name through aria-label.
   const modeButtons = await page.evaluate(() =>
-    [...document.querySelectorAll('#panel-host .topbar button')].map((b) => b.textContent.trim()),
+    [...document.querySelectorAll('#panel-host .topbar button')]
+      .map((b) => b.getAttribute('aria-label') || b.textContent.trim())
+      .filter(Boolean),
   );
   for (const label of ['移动', '旋转', '缩放']) {
     check(`toolbar offers "${label}"`, modeButtons.includes(label), modeButtons.join('|'));
   }
 
   const disabledBefore = await page.evaluate(() => {
-    const btn = [...document.querySelectorAll('#panel-host .topbar button')].find((b) => b.textContent.trim() === '移动');
+    const btn = document.querySelector('#panel-host .topbar button[aria-label="移动"]');
     return btn.disabled;
   });
   check('gizmo modes are disabled until an object is selected', disabledBefore === true, String(disabledBefore));
@@ -98,7 +101,7 @@ const q = (sel) => page.locator(`#panel-host ${sel}`);
   await page.waitForTimeout(350);
 
   const disabledAfter = await page.evaluate(() => {
-    const btn = [...document.querySelectorAll('#panel-host .topbar button')].find((b) => b.textContent.trim() === '移动');
+    const btn = document.querySelector('#panel-host .topbar button[aria-label="移动"]');
     return btn.disabled;
   });
   check('gizmo modes enable once an object is selected', disabledAfter === false, String(disabledAfter));
@@ -114,10 +117,10 @@ const q = (sel) => page.locator(`#panel-host ${sel}`);
   check('canvas is present for gizmo interaction', attached.hasCanvas);
 
   // Rotate mode: the object's rotation must actually change after dragging a handle.
-  await q('button:text-is("旋转")').click();
+  await q('button[aria-label="旋转"]').click();
   await page.waitForTimeout(300);
   const modeActive = await page.evaluate(() => {
-    const btn = [...document.querySelectorAll('#panel-host .topbar button')].find((b) => b.textContent.trim() === '旋转');
+    const btn = document.querySelector('#panel-host .topbar button[aria-label="旋转"]');
     return btn.className.includes('on');
   });
   check('rotate mode becomes active', modeActive === true, String(modeActive));
@@ -139,12 +142,12 @@ const q = (sel) => page.locator(`#panel-host ${sel}`);
   // not grab a gizmo handle or need pointer capture, so it is a clean way to reframe).
   await page.mouse.click(1200, 780);
   await page.waitForTimeout(300);
-  await q('button:text-is("记录关键帧")').click();
+  await q('button:has-text("记录关键帧")').click();
   await page.waitForTimeout(300);
   await page.mouse.move(700, 450);
   await page.mouse.wheel(0, -400);
   await page.waitForTimeout(400);
-  await q('button:text-is("记录关键帧")').click();
+  await q('button:has-text("记录关键帧")').click();
   await page.waitForTimeout(400);
 
   const noteText = await q('.note').last().textContent();

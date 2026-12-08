@@ -118,7 +118,7 @@ await page.waitForTimeout(400);
    * camera, so a scale change is guaranteed to alter the silhouette. In the shot view the
    * object can be out of frame, which makes the comparison meaningless.
    */
-  await q('button:text-is("自由")').click();
+  await q('button[aria-label="自由视角"]').click();
   await page.waitForTimeout(500);
 
   const coverage = async () =>

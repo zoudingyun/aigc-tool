@@ -66,7 +66,7 @@ await page.mouse.move(40, 860);
 await page.waitForTimeout(300);
 await page.screenshot({ path: join(outDir, 'guide-free.png') });
 
-await page.locator('#panel-host button:text-is("机位")').click();
+await page.locator('#panel-host button[aria-label="机位视角"]').click();
 await page.waitForTimeout(500);
 await page.mouse.move(40, 860);
 await page.waitForTimeout(300);

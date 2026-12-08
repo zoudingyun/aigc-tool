@@ -195,7 +195,7 @@ async function runInChromium() {
     window.__downloads.length = 0;
     window.__posted.length = 0;
   });
-  await page.click('#panel-host button:text-is("导出参考图")');
+  await page.click('#panel-host button[aria-label="导出参考图"]');
   await page.waitForTimeout(2500);
   const exported = await page.evaluate(() => ({
     posted: window.__posted.map((p) => p.url),
